@@ -19,6 +19,7 @@ Rules for this file:
 - 2026-12-15: the ElevenLabs monthly characters are shared with my reels, so A5 measures characters per reply.
 - 2026-12-15: Hinglish written in English letters sounds bad on Flash; Hindi script sounds fine. Replies write Hindi words in Hindi script and English words in English letters ("हो गया भाई, DBMS वाली PDF खोल दी").
 - 2026-12-15: Apple dictation set to English (India) garbles the Hindi half of what I say. The shortcut now dictates in Hindi (India) and stops on "बस". A7 compares English (India), Hindi (India), Scribe and Whisper on Hinglish.
+- 2026-12-15: Dictate Text also cuts me off at the first pause, and "After Pause" is its longest setting. Chose to patch the Shortcut over a native app: the Mac spots a sentence that ends mid-way (on ko, wali, में, और...), says "हाँ, आगे?" from a cached clip and joins it with the next piece (A8). Native app stays the fallback.
 
 ## Phases
 
@@ -50,6 +51,7 @@ Rules for this file:
 | A2 | Mac service with one /turn endpoint, Tailscale address only, bearer token | A request from the iPhone with the token gets audio back; without the token it gets 401; the port is closed on the Wi-Fi address | 0.5 day | done 2026-12-15: my iPhone shortcut sent dictated text over Tailscale with the token and played the spoken reply. Before that: partial 2026-12-15: from the Mac over Tailscale, 200 with audio/mpeg (first byte 0.51 s cold, 0.22 s warm) and 401 without the token; my VPS over Tailscale gets 401 without it; the Wi-Fi address and localhost refuse the connection; 5 unit tests pass. The request from the iPhone is still to do | mac | |
 | A3 | Talker that stays warm and answers in the ElevenLabs voice | 10 Hinglish questions get one or two sentence Hinglish answers as audio, and the timing log shows no cold start after the first turn | 1 day | todo | mac, voice | |
 | A4 | OpenBro Shortcut loop: Siri, dictate, send, play, listen again until "bas" or silence | A 5-turn conversation runs from the headphone long press with the phone locked in my pocket | 0.5 day | todo | phone | owner |
+| A8 | Join sentences that dictation cut off | In 10 turns where I pause mid-sentence on purpose, the log shows the joined sentence reached the reply in at least 8, and no complete sentence got a "हाँ, आगे?" in 10 normal turns | 0.25 day | doing | mac | |
 | A5 | Timing log per step and stock replies cached on the phone | Every turn logs listen end, request in, brain, voice and total; a report gives median and p90 over 20 turns; "haan bhai", "ek sec" and "ho gaya" play with the network off | 0.5 day | todo | mac, phone | |
 | A6 | Record the whisper test set | 80 clips (20 phrases at normal, soft, whisper and very light) uploaded through a recording Shortcut, plus the live dictation run and the Siri "OpenBro" tries logged | 1 hour | todo | test | owner |
 | A7 | Score the whisper test | DESIGN.md section 4 has every result filled (mic cutoff, Apple live, Apple on Mac, Whisper turbo, Scribe, raw and boosted, Siri), and the whisper route is written under Decisions | 1 day | todo | test | |
