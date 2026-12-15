@@ -13,6 +13,10 @@ Rules for this file:
 
 - 2026-12-15: build order follows DESIGN.md section 5. Phase A is the bare skeleton and doubles as the latency and whisper test.
 - 2026-12-15: whisper mode comes last because its route (Shortcut, fixed window or native app) depends on the Phase A test.
+- 2026-12-15: voice is Siddhu (oPM3trUCF4e0vTcsrMQr), the Hindi voice from my reels, on my second ElevenLabs key.
+- 2026-12-15: replies use Flash v2.5: first byte 0.27-0.30 s. v4 took 1.72 s, too slow for talking. The first request of a session took 4.6 s, so the service keeps its connection to ElevenLabs warm.
+- 2026-12-15: phone to Mac goes through Tailscale's Mumbai relay at 88-100 ms with no direct link. Fits the 3 s budget; recheck with both on the same Wi-Fi.
+- 2026-12-15: the ElevenLabs monthly characters are shared with my reels, so A5 measures characters per reply.
 
 ## Phases
 
@@ -29,7 +33,7 @@ Rules for this file:
 
 | Phase | State |
 |---|---|
-| A | Not started; A1 waits on me |
+| A | In progress: A1 done, A2 next |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -40,7 +44,7 @@ Rules for this file:
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| A1 | Tailscale on the iPhone, ElevenLabs API key on the Mac, pick the voice | The iPhone reaches the Mac's Tailscale address, and a test request with the chosen voice returns audio | 0.5 hour | todo | setup | owner |
+| A1 | Tailscale on the iPhone, ElevenLabs API key on the Mac, pick the voice | The iPhone reaches the Mac's Tailscale address, and a test request with the chosen voice returns audio | 0.5 hour | done 2026-12-15: the Mac reaches the iPhone over Tailscale, but only through the Mumbai relay (88-100 ms, one 853 ms spike, no direct link); the Hindi reel voice on Flash v2.5 returns audio, first byte 0.27-0.30 s warm, 4.6 s on the first cold request | setup | owner |
 | A2 | Mac service with one /turn endpoint, Tailscale address only, bearer token | A request from the iPhone with the token gets audio back; without the token it gets 401; the port is closed on the Wi-Fi address | 0.5 day | todo | mac | |
 | A3 | Talker that stays warm and answers in the ElevenLabs voice | 10 Hinglish questions get one or two sentence Hinglish answers as audio, and the timing log shows no cold start after the first turn | 1 day | todo | mac, voice | |
 | A4 | OpenBro Shortcut loop: Siri, dictate, send, play, listen again until "bas" or silence | A 5-turn conversation runs from the headphone long press with the phone locked in my pocket | 0.5 day | todo | phone | owner |
