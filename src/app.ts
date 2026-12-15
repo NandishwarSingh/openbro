@@ -31,6 +31,7 @@ export function createApp({ token, speak, turnsPerMinute }: { token: string; spe
     if (!withinLimit(Date.now())) return new Response("Too many requests", { status: 429 });
     const text = await readText(request);
     if (!text) return new Response("Send JSON with a text field", { status: 400 });
+    console.log(JSON.stringify({ at: new Date().toISOString(), heard: text }));
     return speak(`तूने बोला: ${text}`);
   };
 }
