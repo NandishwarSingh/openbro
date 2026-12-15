@@ -1,0 +1,102 @@
+# OpenBro: plan
+
+A Hinglish voice assistant in my headphones, run through my iPhone and Mac (see DESIGN.md). Finished for v1 means I use it every day for calls, notes, files, mail, WhatsApp, Instagram DMs and college stuff, and it catches my whispers.
+Written 2026-12-15. Times are focused days; the aim is daily use as soon as Phase B ends.
+
+Rules for this file:
+
+- It is the source of truth. Every step is also a GitHub issue; after any change here, run the sync and the issues follow. Never change an issue by hand instead of this file.
+- A step is done only when its "Done when" holds as written, with the evidence in its status. If it holds only in part, its status says which part.
+- Step IDs never change once given. A new step takes the next free number in its phase, wherever it sits in the table; a dropped step stays, marked dropped.
+
+## Decisions
+
+- 2026-12-15: build order follows DESIGN.md section 5. Phase A is the bare skeleton and doubles as the latency and whisper test.
+- 2026-12-15: whisper mode comes last because its route (Shortcut, fixed window or native app) depends on the Phase A test.
+
+## Phases
+
+| Phase | Name | Time | Starts after | Gate |
+|---|---|---|---|---|
+| A | Talking skeleton and tests | ~4 days | now | Median normal turn 3 s or less over 20 turns on my phone and headphones, from the timing log; whisper test scored and the whisper route written under Decisions |
+| B | Daily use: calls, notes, files | ~3 days + 3 days of use | A | 3 days of real use with at least 10 turns a day, and at least 90% of logged turns did the right thing |
+| C | Reading: mail and WhatsApp | ~2.5 days | B | 10 mail questions and 10 WhatsApp questions, at least 9/10 right in each |
+| D | Campus: timetable, attendance, deadlines | ~3 days | B | Attendance and deadline answers match VTOP on 3 separate days |
+| E | Messages as me | ~4 days | C | A week of use with 0 messages sent without "haan bhej", and at least 95% of confirmed sends arrive with the exact text |
+| F | Whisper mode | ~3 days | A, E | Live on the phone: whisper at least 17/20 and very light whisper at least 14/20 commands right |
+
+## Where it stands on 2026-12-15
+
+| Phase | State |
+|---|---|
+| A | Not started; A1 waits on me |
+| B | Not started |
+| C | Not started |
+| D | Not started |
+| E | Not started |
+| F | Not started |
+
+## Phase A: Talking skeleton and tests (~4 days)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| A1 | Tailscale on the iPhone, ElevenLabs API key on the Mac, pick the voice | The iPhone reaches the Mac's Tailscale address, and a test request with the chosen voice returns audio | 0.5 hour | todo | setup | owner |
+| A2 | Mac service with one /turn endpoint, Tailscale address only, bearer token | A request from the iPhone with the token gets audio back; without the token it gets 401; the port is closed on the Wi-Fi address | 0.5 day | todo | mac | |
+| A3 | Talker that stays warm and answers in the ElevenLabs voice | 10 Hinglish questions get one or two sentence Hinglish answers as audio, and the timing log shows no cold start after the first turn | 1 day | todo | mac, voice | |
+| A4 | OpenBro Shortcut loop: Siri, dictate, send, play, listen again until "bas" or silence | A 5-turn conversation runs from the headphone long press with the phone locked in my pocket | 0.5 day | todo | phone | owner |
+| A5 | Timing log per step and stock replies cached on the phone | Every turn logs listen end, request in, brain, voice and total; a report gives median and p90 over 20 turns; "haan bhai", "ek sec" and "ho gaya" play with the network off | 0.5 day | todo | mac, phone | |
+| A6 | Record the whisper test set | 80 clips (20 phrases at normal, soft, whisper and very light) uploaded through a recording Shortcut, plus the live dictation run and the Siri "OpenBro" tries logged | 1 hour | todo | test | owner |
+| A7 | Score the whisper test | DESIGN.md section 4 has every result filled (mic cutoff, Apple live, Apple on Mac, Whisper turbo, Scribe, raw and boosted, Siri), and the whisper route is written under Decisions | 1 day | todo | test | |
+
+Exit: the timing report shows a median normal turn of 3 s or less over 20 turns, and the whisper route is decided from the scores.
+
+## Phase B: Daily use: calls, notes, files (~3 days + 3 days of use)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| B1 | Phone actions: the brain returns call or note, the Shortcut runs it natively | 10/10 call requests dial the right person (5 contacts, 2 phrasings each) and 5/5 note requests create an Apple Note with the right text | 1 day | todo | phone, mac | |
+| B2 | Find files by voice, then open or read them on the Mac | 8 of 10 real files from my list are found and opened by voice, with the time per task in the log | 1 day | todo | mac | |
+| B3 | Mac asleep fallback | With the Mac asleep, the Shortcut says "laptop so raha hai" within 3 s of my request | 0.25 day | todo | phone | |
+| B4 | Use it for 3 days and list what broke | 3 days of logs with at least 10 real turns a day, and the failures listed in a comment on this issue | 3 days of use | todo | test | owner |
+
+Exit: at least 90% of the logged turns in B4 did the right thing.
+
+## Phase C: Reading: mail and WhatsApp (~2.5 days)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| C1 | Google OAuth client for Gmail, read-only, for the accounts I pick | A token for each account sits in the Mac keychain and a test lists the last 5 subjects | 0.5 day | todo | setup | owner |
+| C2 | Mail by voice: new mail, who sent the last one, read it out | 10 asked questions match what the inbox shows | 1 day | todo | mac | |
+| C3 | Read WhatsApp from the desktop app's database, read-only copy | The last 5 messages of 5 named chats are read out the same as the app shows them, and the original database is never opened for writing | 1 day | todo | mac | |
+
+Exit: 10 mail and 10 WhatsApp questions, at least 9/10 right in each.
+
+## Phase D: Campus: timetable, attendance, deadlines (~3 days)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| D1 | Timetable from the timetable app's schedule.json | "aaj" and "kal kaunsi classes" are right for 5 different days | 0.25 day | todo | mac | |
+| D2 | VTOP spike: can a once-a-day login read attendance and deadlines | A written yes or no with the approach, after looking at existing open-source VTOP tools and VIT's rules, with no repeated automated login attempts | 1 day | todo | mac | |
+| D3 | Attendance and deadlines, fetched once a day | Attendance per course and upcoming deadlines match VTOP on 3 separate days | 1.5 days | todo | mac | |
+
+Exit: attendance and deadline answers match VTOP on 3 separate days.
+
+## Phase E: Messages as me (~4 days)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| E1 | Ask-before-send enforced in the service | Tests show a drafted message is sent only after a separate "haan bhej" turn, and anything else cancels it, over 20 cases | 0.5 day | todo | mac | |
+| E2 | Send WhatsApp through the real desktop app | 10/10 test messages arrive with the exact text after "haan bhej", and 0 go out without it | 1 day | todo | mac | |
+| E3 | Instagram route: Creator account and Meta's API, or instagram.com in Chrome | One DM read and one sent to a test account by the chosen route, with the choice written under Decisions | 1.5 days | todo | mac | owner |
+| E4 | Instagram DMs by voice | The last 5 DMs read out right, and 10/10 confirmed sends arrive with the exact text | 1 day | todo | mac | |
+
+Exit: a week of use with 0 messages sent without "haan bhej", and at least 95% of confirmed sends arrive with the exact text.
+
+## Phase F: Whisper mode (~3 days)
+
+| Step | What | Done when | Est. | Status | Area | Owner |
+|---|---|---|---|---|---|---|
+| F1 | Whisper mode on the route chosen in A7 | Live on the phone, whisper at least 17/20 and very light whisper at least 14/20 commands right | 2 days | todo | phone, mac | |
+| F2 | Switch to whisper mode on its own and reply in a quiet whisper voice | The mode is right on 18/20 mixed normal and whisper turns, and replies use the whisper voice at low volume | 1 day | todo | voice | |
+
+Exit: live on the phone, whisper at least 17/20 and very light whisper at least 14/20 commands right.
