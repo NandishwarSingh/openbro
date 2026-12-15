@@ -1,0 +1,9 @@
+{
+  "name": "openbro",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bin/start",
+    "test": "bun test"
+  }
+}

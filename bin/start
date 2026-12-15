@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+OPENBRO_HOST="$(tailscale ip -4)"
+OPENBRO_TOKEN="$(security find-generic-password -s openbro/token -w)"
+ELEVENLABS_API_KEY="$(security find-generic-password -s openbro/elevenlabs -w)"
+export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY
+exec bun run "$(dirname "$0")/../src/server.ts"
