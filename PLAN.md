@@ -18,6 +18,7 @@ Rules for this file:
 - 2026-12-15: phone to Mac goes through Tailscale's Mumbai relay at 88-100 ms with no direct link. Fits the 3 s budget; recheck with both on the same Wi-Fi.
 - 2026-12-15: the ElevenLabs monthly characters are shared with my reels, so A5 measures characters per reply.
 - 2026-12-15: Hinglish written in English letters sounds bad on Flash; Hindi script sounds fine. Replies write Hindi words in Hindi script and English words in English letters ("हो गया भाई, DBMS वाली PDF खोल दी").
+- 2026-12-15: Apple dictation set to English (India) garbles the Hindi half of what I say. The shortcut now dictates in Hindi (India) and stops on "बस". A7 compares English (India), Hindi (India), Scribe and Whisper on Hinglish.
 
 ## Phases
 
@@ -34,7 +35,7 @@ Rules for this file:
 
 | Phase | State |
 |---|---|
-| A | In progress: A1 done, A2 waits on the iPhone check |
+| A | In progress: A1 and A2 done, A4 shortcut built and on trial |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -46,7 +47,7 @@ Rules for this file:
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
 | A1 | Tailscale on the iPhone, ElevenLabs API key on the Mac, pick the voice | The iPhone reaches the Mac's Tailscale address, and a test request with the chosen voice returns audio | 0.5 hour | done 2026-12-15: the Mac reaches the iPhone over Tailscale, but only through the Mumbai relay (88-100 ms, one 853 ms spike, no direct link); the Hindi reel voice on Flash v2.5 returns audio, first byte 0.27-0.30 s warm, 4.6 s on the first cold request | setup | owner |
-| A2 | Mac service with one /turn endpoint, Tailscale address only, bearer token | A request from the iPhone with the token gets audio back; without the token it gets 401; the port is closed on the Wi-Fi address | 0.5 day | partial 2026-12-15: from the Mac over Tailscale, 200 with audio/mpeg (first byte 0.51 s cold, 0.22 s warm) and 401 without the token; my VPS over Tailscale gets 401 without it; the Wi-Fi address and localhost refuse the connection; 5 unit tests pass. The request from the iPhone is still to do | mac | |
+| A2 | Mac service with one /turn endpoint, Tailscale address only, bearer token | A request from the iPhone with the token gets audio back; without the token it gets 401; the port is closed on the Wi-Fi address | 0.5 day | done 2026-12-15: my iPhone shortcut sent dictated text over Tailscale with the token and played the spoken reply. Before that: partial 2026-12-15: from the Mac over Tailscale, 200 with audio/mpeg (first byte 0.51 s cold, 0.22 s warm) and 401 without the token; my VPS over Tailscale gets 401 without it; the Wi-Fi address and localhost refuse the connection; 5 unit tests pass. The request from the iPhone is still to do | mac | |
 | A3 | Talker that stays warm and answers in the ElevenLabs voice | 10 Hinglish questions get one or two sentence Hinglish answers as audio, and the timing log shows no cold start after the first turn | 1 day | todo | mac, voice | |
 | A4 | OpenBro Shortcut loop: Siri, dictate, send, play, listen again until "bas" or silence | A 5-turn conversation runs from the headphone long press with the phone locked in my pocket | 0.5 day | todo | phone | owner |
 | A5 | Timing log per step and stock replies cached on the phone | Every turn logs listen end, request in, brain, voice and total; a report gives median and p90 over 20 turns; "haan bhai", "ek sec" and "ho gaya" play with the network off | 0.5 day | todo | mac, phone | |
