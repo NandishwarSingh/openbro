@@ -1,6 +1,7 @@
 import type { Server } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
+import type { Think } from "./brain";
 import { createConversation, type Speak } from "./conversation";
 import type { Hear } from "./hearing";
 import { createTalk, newTalk } from "./talk";
@@ -21,9 +22,9 @@ const PAGES: Record<string, { file: string; type: string }> = {
   "/icon-512.png": { file: "icon-512.png", type: "image/png" },
 };
 
-export function createApp({ token, speak, hear, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; turnsPerMinute: number; recordings?: string }) {
+export function createApp({ token, speak, hear, think, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; turnsPerMinute: number; recordings?: string }) {
   const expected = new TextEncoder().encode(token);
-  const conversation = createConversation(speak);
+  const conversation = createConversation({ speak, think });
   let windowStart = 0;
   let turnsInWindow = 0;
 
@@ -50,10 +51,10 @@ export function createApp({ token, speak, hear, turnsPerMinute, recordings }: { 
     const heard = await readText(request);
     if (!heard) return new Response("Send JSON with a text field", { status: 400 });
     const text = conversation.join(heard);
-    const reply = await conversation.voice(text);
-    conversation.commit(text);
-    console.log(JSON.stringify({ at: new Date().toISOString(), heard, text }));
-    return reply;
+    const { said, audio } = await conversation.answer(text);
+    conversation.commit(text, said);
+    console.log(JSON.stringify({ at: new Date().toISOString(), heard, text, said }));
+    return audio;
   }
 
   function fetch(request: Request, server?: Server) {

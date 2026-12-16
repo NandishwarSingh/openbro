@@ -19,6 +19,7 @@ const toggle = $("toggle");
 const statusText = $("status");
 const levelFill = $("level-fill");
 const heardText = $("heard");
+const saidText = $("said");
 const timingText = $("timing");
 const waitSelect = $("wait");
 const cleanupSelect = $("cleanup");
@@ -288,9 +289,11 @@ function maybePlay(waited = false) {
   send({ type: "played", turn, run, timing });
   if (reply.nothing) {
     heardText.textContent = "Didn't catch anything";
+    saidText.textContent = "";
     return listen();
   }
   heardText.textContent = reply.header.heard;
+  saidText.textContent = reply.header.said;
   timingText.textContent = `Reply ${(timing.stopToPlayMs / 1000).toFixed(1)} s after you stopped (ready at ${(timing.stopToReadyMs / 1000).toFixed(1)} s)`;
   phase = "playing";
   setStatus("Speaking", "speaking");

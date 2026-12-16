@@ -14,10 +14,12 @@ afterEach(() => {
 
 type Message = { type: string; [key: string]: unknown };
 
-function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, recordings }: { heard?: string[]; hearDelay?: number; recordings?: string } = {}) {
+function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, thinkDelay = 0, recordings }: { heard?: string[]; hearDelay?: number; thinkDelay?: number; recordings?: string } = {}) {
   const spoken: string[] = [];
   const recordingsHeard: number[] = [];
   const ratesHeard: number[] = [];
+  const thoughts: string[] = [];
+  const stopped: string[] = [];
   const app = createApp({
     token,
     turnsPerMinute: 60,
@@ -25,6 +27,15 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, recordings }
     speak: async (text) => {
       spoken.push(text);
       return new Response(`mp3:${text}`, { headers: { "content-type": "audio/mpeg" } });
+    },
+    think: async (prompt, signal) => {
+      thoughts.push(prompt);
+      await Bun.sleep(thinkDelay);
+      if (signal?.aborted) {
+        stopped.push(prompt);
+        throw new Error("brain stopped");
+      }
+      return `तूने बोला: ${prompt.split("Me now: ").pop()}`;
     },
     hear: async (audio) => {
       recordingsHeard.push(audio.size);
@@ -35,7 +46,7 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, recordings }
   });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket: app.websocket });
   servers.push(server);
-  return { url: `ws://127.0.0.1:${server.port}/talk`, origin: `http://127.0.0.1:${server.port}`, spoken, recordingsHeard, ratesHeard };
+  return { url: `ws://127.0.0.1:${server.port}/talk`, origin: `http://127.0.0.1:${server.port}`, spoken, recordingsHeard, ratesHeard, thoughts, stopped };
 }
 
 async function connect(url: string, origin: string, hello: unknown = { type: "hello", token }) {
@@ -125,7 +136,7 @@ test("says when nothing was heard, and joins a cut-off sentence across turns onl
   phone.send({ type: "start", turn: 3 });
   phone.ws.send(speech(1));
   phone.send({ type: "pause", turn: 3, run: 1 });
-  expect(((await phone.next()) as { header: Message }).header.text).toBe("DBMS wali PDF khol de");
+  expect(((await phone.next()) as { header: Message }).header.said).toBe("तूने बोला: DBMS wali PDF khol de");
   expect(spoken).toEqual(["हाँ, आगे?", "तूने बोला: DBMS wali PDF khol de"]);
   log.mockRestore();
 });
@@ -180,4 +191,25 @@ test("builds the WAV at the rate the phone said it sends, and refuses odd rates"
   }
   log.mockRestore();
   expect(ratesHeard).toEqual([24_000, 16_000]);
+});
+
+test("talking again while the brain is thinking stops that brain run before any voice is made", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const { url, origin, spoken, thoughts, stopped } = setup({ heard: ["Rahul ko bol de", "Rahul ko bol de main aa raha hoon"], thinkDelay: 150 });
+  const phone = await connect(url, origin);
+  await phone.next();
+  phone.send({ type: "start", turn: 1 });
+  phone.ws.send(speech(1));
+  phone.send({ type: "pause", turn: 1, run: 1 });
+  await Bun.sleep(50);
+  phone.send({ type: "resume", turn: 1 });
+  phone.ws.send(speech(1));
+  phone.send({ type: "pause", turn: 1, run: 2 });
+  const reply = (await phone.next()) as { header: Message };
+  expect(reply.header).toMatchObject({ run: 2, said: "तूने बोला: Rahul ko bol de main aa raha hoon" });
+  expect(thoughts).toHaveLength(2);
+  expect(stopped).toHaveLength(1);
+  expect(stopped[0]).toEndWith("Me now: Rahul ko bol de");
+  expect(spoken).toEqual(["तूने बोला: Rahul ko bol de main aa raha hoon"]);
+  log.mockRestore();
 });

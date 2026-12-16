@@ -2,7 +2,7 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { join } from "node:path";
 import { cleanTranscript, type createConversation } from "./conversation";
 import type { Hear } from "./hearing";
-type Result = { run: number; heard: string; text: string; hearingMs: number; voiceMs: number };
+type Result = { run: number; heard: string; text: string; said: string; hearingMs: number; thinkMs: number; voiceMs: number };
 
 export type TalkData = {
   authed: boolean;
@@ -12,6 +12,7 @@ export type TalkData = {
   bytes: number;
   rate: number;
   result: Result | null;
+  controller: AbortController | null;
   helloTimer?: ReturnType<typeof setTimeout>;
 };
 
@@ -21,7 +22,7 @@ const AUDIO_RATES = [16_000, 24_000, 48_000];
 const PHONE_NUMBERS = ["stopToPlayMs", "stopToReadyMs", "pauseToReadyMs", "decodeMs", "replySeconds", "waitMs", "unsentBytes", "micRate", "contextRate"];
 
 export function newTalk(): TalkData {
-  return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, rate: 16_000, result: null };
+  return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, rate: 16_000, result: null, controller: null };
 }
 
 export function createTalk({
@@ -37,9 +38,15 @@ export function createTalk({
   conversation: ReturnType<typeof createConversation>;
   recordings?: string;
 }): WebSocketHandler<TalkData> {
+  function stopRun(talk: TalkData) {
+    talk.generation += 1;
+    talk.controller?.abort();
+    talk.controller = null;
+  }
+
   function reset(talk: TalkData, turn = 0) {
     talk.turn = turn;
-    talk.generation += 1;
+    stopRun(talk);
     talk.chunks = [];
     talk.bytes = 0;
     talk.result = null;
@@ -47,7 +54,10 @@ export function createTalk({
 
   async function runTurn(ws: ServerWebSocket<TalkData>, run: number) {
     const talk = ws.data;
-    const generation = ++talk.generation;
+    stopRun(talk);
+    const generation = talk.generation;
+    const controller = new AbortController();
+    talk.controller = controller;
     const turn = talk.turn;
     if (!withinLimit()) return send(ws, { type: "error", message: "Too many turns, wait a minute" });
     const started = performance.now();
@@ -62,24 +72,30 @@ export function createTalk({
     const hearingMs = since(started);
     if (generation !== talk.generation) return;
     if (!heard) {
-      talk.result = { run, heard, text: "", hearingMs, voiceMs: 0 };
+      talk.result = { run, heard, text: "", said: "", hearingMs, thinkMs: 0, voiceMs: 0 };
       return send(ws, { type: "nothing", turn, run });
     }
     const text = conversation.join(heard);
-    const voiceStarted = performance.now();
-    const response = await conversation.voice(text);
-    const audio = response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
-    const voiceMs = since(voiceStarted);
+    const answerStarted = performance.now();
+    let answer;
+    try {
+      answer = await conversation.answer(text, controller.signal);
+    } catch {
+      return;
+    }
+    const audio = answer.audio.ok ? new Uint8Array(await answer.audio.arrayBuffer()) : null;
+    const voiceMs = since(answerStarted) - answer.thinkMs;
     if (generation !== talk.generation) return;
     if (!audio) return send(ws, { type: "error", message: "The voice failed" });
-    talk.result = { run, heard, text, hearingMs, voiceMs };
-    ws.send(frame({ type: "reply", turn, run, heard, text, hearingMs, voiceMs }, audio));
+    const { said, thinkMs } = answer;
+    talk.result = { run, heard, text, said, hearingMs, thinkMs, voiceMs };
+    ws.send(frame({ type: "reply", turn, run, heard, said, hearingMs, thinkMs, voiceMs }, audio));
   }
 
   function finish(talk: TalkData, run: number, timing: unknown) {
     const result = talk.result;
     if (!result || result.run !== run) return;
-    if (result.text) conversation.commit(result.text);
+    if (result.text) conversation.commit(result.text, result.said);
     const at = new Date().toISOString();
     const bytes = talk.bytes;
     const audio = recordings ? wav(talk.chunks, bytes, talk.rate) : null;
@@ -106,7 +122,7 @@ export function createTalk({
     if (turn !== talk.turn) return;
     if (message.type === "pause" && Number.isInteger(message.run) && talk.bytes > 0) return void runTurn(ws, message.run as number);
     if (message.type === "resume") {
-      talk.generation += 1;
+      stopRun(talk);
       talk.result = null;
       return;
     }
@@ -128,7 +144,7 @@ export function createTalk({
     },
     close(ws) {
       clearTimeout(ws.data.helloTimer);
-      ws.data.generation += 1;
+      stopRun(ws.data);
     },
   };
 }

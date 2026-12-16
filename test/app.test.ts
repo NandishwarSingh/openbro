@@ -1,12 +1,13 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createApp } from "../src/app";
 
 const token = "a".repeat(64);
 
 afterEach(() => setSystemTime());
 
-function setup(turnsPerMinute = 30) {
+function setup(turnsPerMinute = 30, brain: (prompt: string) => Promise<string> = async (prompt) => `तूने बोला: ${prompt.split("Me now: ").pop()}`) {
   const spoken: string[] = [];
+  const prompts: string[] = [];
   const app = createApp({
     token,
     turnsPerMinute,
@@ -15,9 +16,13 @@ function setup(turnsPerMinute = 30) {
       return new Response("audio", { headers: { "content-type": "audio/mpeg" } });
     },
     hear: async () => "",
+    think: async (prompt) => {
+      prompts.push(prompt);
+      return brain(prompt);
+    },
   });
   const handle = async (request: Request) => (await app.fetch(request)) as Response;
-  return { handle, spoken };
+  return { handle, spoken, prompts };
 }
 
 function turn(body: unknown, authorization = `Bearer ${token}`) {
@@ -114,4 +119,43 @@ test("forgets a cut-off piece after 30 seconds", async () => {
   setSystemTime(new Date("2026-12-15T10:00:31Z"));
   await handle(turn({ text: "attendance batao" }));
   expect(spoken).toEqual(["हाँ, आगे?", "तूने बोला: attendance batao"]);
+});
+
+test("gives the brain the time and the last turns of the conversation", async () => {
+  const { handle, prompts } = setup();
+  setSystemTime(new Date("2026-12-16T09:30:00Z"));
+  await handle(turn({ text: "kal ka timetable batao" }));
+  await handle(turn({ text: "aur parso ka?" }));
+  expect(prompts[0]).toStartWith("It is Wednesday, 16 December 2026");
+  expect(prompts[0]).toContain("3:00");
+  expect(prompts[0]).not.toContain("Earlier in this conversation");
+  expect(prompts[1]).toContain("Earlier in this conversation:\nMe: kal ka timetable batao\nYou: तूने बोला: kal ka timetable batao\n\nMe now: aur parso ka?");
+});
+
+test("forgets turns older than 15 minutes and keeps at most 8", async () => {
+  const { handle, prompts } = setup();
+  setSystemTime(new Date("2026-12-16T09:00:00Z"));
+  await handle(turn({ text: "purani baat" }));
+  setSystemTime(new Date("2026-12-16T09:16:00Z"));
+  for (let i = 1; i <= 10; i++) await handle(turn({ text: `baat ${i}` }));
+  const last = prompts.at(-1)!;
+  expect(last).not.toContain("purani baat");
+  expect(last).not.toContain("Me: baat 1\n");
+  expect(last).toContain("Me: baat 2\n");
+  expect(last.match(/^Me: /gm)).toHaveLength(8);
+});
+
+test("says sorry out loud when the brain fails, and does not remember that turn", async () => {
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  let fail = true;
+  const { handle, spoken, prompts } = setup(30, async (prompt) => {
+    if (fail) throw new Error("brain timed out");
+    return "ठीक है";
+  });
+  await handle(turn({ text: "pehla sawaal" }));
+  fail = false;
+  await handle(turn({ text: "doosra sawaal" }));
+  quiet.mockRestore();
+  expect(spoken).toEqual(["एक sec भाई, दिमाग अटक गया, फिर से बोल।", "ठीक है"]);
+  expect(prompts[1]).not.toContain("pehla sawaal");
 });

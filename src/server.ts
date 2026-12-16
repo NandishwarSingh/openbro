@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { createApp } from "./app";
+import { createBrain } from "./brain";
 import { createScribe, createWhisper, withBackup } from "./hearing";
 import { createVoice } from "./voice";
 
@@ -13,10 +14,12 @@ const recordings = process.env.OPENBRO_RECORDINGS;
 if (recordings) mkdirSync(recordings, { recursive: true });
 
 const elevenLabsKey = required("ELEVENLABS_API_KEY");
+const brain = createBrain({ model: process.env.OPENBRO_BRAIN_MODEL ?? "claude-opus-5-5", effort: process.env.OPENBRO_BRAIN_EFFORT ?? "low" });
 const app = createApp({
   token: required("OPENBRO_TOKEN"),
   speak: createVoice(elevenLabsKey),
   hear: withBackup(createScribe(elevenLabsKey), createWhisper(process.env.OPENBRO_WHISPER_URL ?? "http://127.0.0.1:7701/inference")),
+  think: brain.think,
   turnsPerMinute: 60,
   recordings,
 });
