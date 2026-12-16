@@ -1,5 +1,3 @@
-export const TARGET_RATE = 16000;
-
 export function rms(samples) {
   let sum = 0;
   for (const sample of samples) sum += sample * sample;
@@ -7,8 +5,8 @@ export function rms(samples) {
 }
 
 export class Downsampler {
-  constructor(rate) {
-    this.ratio = rate / TARGET_RATE;
+  constructor(rate, target = 16000) {
+    this.ratio = rate / target;
     this.cutoff = 0.9 / this.ratio;
     this.half = Math.ceil(8 * this.ratio);
     this.input = new Float32Array(0);

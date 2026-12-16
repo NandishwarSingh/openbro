@@ -2,9 +2,8 @@ import type { Server } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { createConversation, type Speak } from "./conversation";
+import type { Hear } from "./hearing";
 import { createTalk, newTalk } from "./talk";
-
-type Hear = (audio: Blob) => Promise<string>;
 
 const MAX_TEXT_LENGTH = 2000;
 const MINUTE = 60_000;

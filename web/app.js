@@ -9,6 +9,7 @@ const PREROLL_FRAMES = 15;
 const START_FRAMES = 3;
 const MIN_VOICED_FRAMES = 12;
 const MAX_TURN_FRAMES = 1450;
+const AUDIO_RATE = 24000;
 
 const $ = (id) => document.getElementById(id);
 const pairForm = $("pair");
@@ -118,7 +119,7 @@ function connect(mine) {
   ws.binaryType = "arraybuffer";
   socket = ws;
   ws.onopen = () => {
-    send({ type: "hello", token: localStorage.getItem(TOKEN_KEY), mic: audio.mic, micRate: audio.micRate, contextRate: audio.context.sampleRate, cleanup: audio.cleanup });
+    send({ type: "hello", token: localStorage.getItem(TOKEN_KEY), audioRate: AUDIO_RATE, mic: audio.mic, micRate: audio.micRate, contextRate: audio.context.sampleRate, cleanup: audio.cleanup });
   };
   ws.onmessage = (event) => {
     if (mine !== session) return;
@@ -192,7 +193,7 @@ function onFrame(samples) {
     turn += 1;
     run = 0;
     turnFrames = 0;
-    downsampler = new Downsampler(audio.context.sampleRate);
+    downsampler = new Downsampler(audio.context.sampleRate, AUDIO_RATE);
     send({ type: "start", turn });
     preroll.forEach(stream);
     preroll = [];

@@ -9,16 +9,16 @@ function noise(length: number, seed = 7) {
   });
 }
 
-for (const rate of [44_100, 48_000]) {
-  test(`streaming ${rate} Hz in phone-sized pieces gives the same 16 kHz audio as one pass`, () => {
+for (const [rate, target] of [[44_100, 16_000], [48_000, 16_000], [44_100, 24_000], [48_000, 24_000]]) {
+  test(`streaming ${rate} Hz in phone-sized pieces gives the same ${target / 1000} kHz audio as one pass`, () => {
     const input = noise(rate * 2);
-    const whole = new Downsampler(rate);
+    const whole = new Downsampler(rate, target);
     const reference = [...whole.push(input), ...whole.flush()];
-    const streaming = new Downsampler(rate);
+    const streaming = new Downsampler(rate, target);
     const pieces: number[] = [];
     for (let at = 0; at < input.length; at += 960) pieces.push(...streaming.push(input.subarray(at, at + 960)));
     pieces.push(...streaming.flush());
-    expect(pieces.length).toBe(Math.floor(input.length / (rate / 16_000)));
+    expect(pieces.length).toBe(Math.floor(input.length / (rate / target)));
     expect(pieces.length).toBe(reference.length);
     expect(Math.max(...pieces.map((value, i) => Math.abs(value - reference[i])))).toBeLessThan(1e-6);
   });

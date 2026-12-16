@@ -2,7 +2,7 @@
 
 A voice assistant that lives in my headphones. I talk to it in Hinglish through my iPhone and it does stuff on the phone and my Mac: calls, notes, finding files, mail, WhatsApp, college portal stuff. It can also catch me whispering.
 
-Early days. Right now the Mac hears a turn with Whisper and speaks back what it heard. See [DESIGN.md](DESIGN.md) for the idea and [PLAN.md](PLAN.md) for where it's going.
+Early days. Right now the Mac hears a turn with ElevenLabs Scribe (Whisper on the Mac if that fails) and speaks back what it heard. See [DESIGN.md](DESIGN.md) for the idea and [PLAN.md](PLAN.md) for where it's going.
 
 ## Run
 

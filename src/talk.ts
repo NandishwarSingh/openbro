@@ -1,8 +1,7 @@
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { join } from "node:path";
 import { cleanTranscript, type createConversation } from "./conversation";
-
-type Hear = (audio: Blob) => Promise<string>;
+import type { Hear } from "./hearing";
 type Result = { run: number; heard: string; text: string; hearingMs: number; voiceMs: number };
 
 export type TalkData = {
@@ -11,16 +10,18 @@ export type TalkData = {
   generation: number;
   chunks: Uint8Array[];
   bytes: number;
+  rate: number;
   result: Result | null;
   helloTimer?: ReturnType<typeof setTimeout>;
 };
 
 const HELLO_TIMEOUT = 5_000;
-const MAX_TURN_BYTES = 1_000_000;
+const MAX_TURN_SECONDS = 30;
+const AUDIO_RATES = [16_000, 24_000, 48_000];
 const PHONE_NUMBERS = ["stopToPlayMs", "stopToReadyMs", "pauseToReadyMs", "decodeMs", "replySeconds", "waitMs", "unsentBytes", "micRate", "contextRate"];
 
 export function newTalk(): TalkData {
-  return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, result: null };
+  return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, rate: 16_000, result: null };
 }
 
 export function createTalk({
@@ -52,7 +53,7 @@ export function createTalk({
     const started = performance.now();
     let heard: string;
     try {
-      heard = cleanTranscript(await hear(new Blob([wav(talk.chunks, talk.bytes)], { type: "audio/wav" })));
+      heard = cleanTranscript(await hear(new Blob([wav(talk.chunks, talk.bytes, talk.rate)], { type: "audio/wav" })));
     } catch (error) {
       console.error("hearing", error);
       if (generation === talk.generation) send(ws, { type: "error", message: "Could not hear that" });
@@ -81,7 +82,7 @@ export function createTalk({
     if (result.text) conversation.commit(result.text);
     const at = new Date().toISOString();
     const bytes = talk.bytes;
-    const audio = recordings ? wav(talk.chunks, bytes) : null;
+    const audio = recordings ? wav(talk.chunks, bytes, talk.rate) : null;
     reset(talk);
     console.log(JSON.stringify({ at, bytes, runs: run, ...result, phone: numbers(timing, PHONE_NUMBERS) }));
     if (recordings && audio) void Bun.write(join(recordings, `${at.replace(/[:.]/g, "-")}.wav`), audio);
@@ -94,8 +95,9 @@ export function createTalk({
     if (!talk.authed) {
       if (message.type !== "hello" || !withinLimit() || !checkToken(message.token)) return ws.close(4001, "Unauthorized");
       talk.authed = true;
+      talk.rate = AUDIO_RATES.includes(message.audioRate as number) ? (message.audioRate as number) : 16_000;
       clearTimeout(talk.helloTimer);
-      console.log(JSON.stringify({ connected: new Date().toISOString(), mic: String(message.mic ?? "").replace(/[^\w ().,-]/g, "").slice(0, 60), cleanup: message.cleanup === "off" ? "off" : "on", ...numbers(message, PHONE_NUMBERS) }));
+      console.log(JSON.stringify({ connected: new Date().toISOString(), mic: String(message.mic ?? "").replace(/[^\w ().,-]/g, "").slice(0, 60), cleanup: message.cleanup === "off" ? "off" : "on", audioRate: talk.rate, ...numbers(message, PHONE_NUMBERS) }));
       return send(ws, { type: "ready" });
     }
     const turn = Number(message.turn);
@@ -120,7 +122,7 @@ export function createTalk({
     message(ws, message) {
       if (typeof message === "string") return onText(ws, message);
       const talk = ws.data;
-      if (!talk.authed || !talk.turn || message.byteLength % 2 || talk.bytes + message.byteLength > MAX_TURN_BYTES) return;
+      if (!talk.authed || !talk.turn || message.byteLength % 2 || talk.bytes + message.byteLength > talk.rate * 2 * MAX_TURN_SECONDS) return;
       talk.chunks.push(new Uint8Array(message));
       talk.bytes += message.byteLength;
     },
@@ -167,7 +169,7 @@ function frame(header: object, audio: Uint8Array) {
   return out;
 }
 
-function wav(chunks: Uint8Array[], bytes: number) {
+function wav(chunks: Uint8Array[], bytes: number, rate: number) {
   const out = new Uint8Array(44 + bytes);
   const view = new DataView(out.buffer);
   const write = (at: number, text: string) => [...text].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
@@ -178,8 +180,8 @@ function wav(chunks: Uint8Array[], bytes: number) {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, 16_000, true);
-  view.setUint32(28, 32_000, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   write(36, "data");

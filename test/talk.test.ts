@@ -17,6 +17,7 @@ type Message = { type: string; [key: string]: unknown };
 function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, recordings }: { heard?: string[]; hearDelay?: number; recordings?: string } = {}) {
   const spoken: string[] = [];
   const recordingsHeard: number[] = [];
+  const ratesHeard: number[] = [];
   const app = createApp({
     token,
     turnsPerMinute: 60,
@@ -27,13 +28,14 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, recordings }
     },
     hear: async (audio) => {
       recordingsHeard.push(audio.size);
+      ratesHeard.push(new DataView(await audio.slice(24, 28).arrayBuffer()).getUint32(0, true));
       await Bun.sleep(hearDelay);
       return heard.shift() ?? "";
     },
   });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket: app.websocket });
   servers.push(server);
-  return { url: `ws://127.0.0.1:${server.port}/talk`, origin: `http://127.0.0.1:${server.port}`, spoken, recordingsHeard };
+  return { url: `ws://127.0.0.1:${server.port}/talk`, origin: `http://127.0.0.1:${server.port}`, spoken, recordingsHeard, ratesHeard };
 }
 
 async function connect(url: string, origin: string, hello: unknown = { type: "hello", token }) {
@@ -162,4 +164,20 @@ test("keeps the audio of a played turn on disk only when asked to", async () => 
   const saved = readFileSync(join(folder, files[0]));
   expect(saved.subarray(0, 4).toString()).toBe("RIFF");
   expect(saved.subarray(44).equals(Buffer.from(audio))).toBe(true);
+});
+
+test("builds the WAV at the rate the phone said it sends, and refuses odd rates", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const { url, origin, ratesHeard } = setup({ heard: ["one", "two"] });
+  for (const audioRate of [24_000, 22_050]) {
+    const phone = await connect(url, origin, { type: "hello", token, audioRate });
+    await phone.next();
+    phone.send({ type: "start", turn: 1 });
+    phone.ws.send(speech(1));
+    phone.send({ type: "pause", turn: 1, run: 1 });
+    await phone.next();
+    phone.ws.close();
+  }
+  log.mockRestore();
+  expect(ratesHeard).toEqual([24_000, 16_000]);
 });
