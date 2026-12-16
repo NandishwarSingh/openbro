@@ -15,6 +15,7 @@ const WORDS_THAT_CANNOT_END_A_SENTENCE = new Set([
   "और", "के", "को", "से", "में", "पर", "पे", "तो", "लेकिन", "क्योंकि", "जो", "वाली", "वाला", "वाले", "का", "या", "अगर",
   "and", "or", "but", "the", "a", "an", "of", "with", "for", "in", "on", "एंड", "ऑर", "द",
 ]);
+const PHONE_NUMBERS = ["waitMs", "wavMs", "firstByteMs", "downloadMs", "decodeMs", "replySeconds", "uploadBytes", "contextRate", "micRate"];
 
 const WEB_DIR = join(import.meta.dir, "..", "web");
 const PAGES: Record<string, { file: string; type: string }> = {
@@ -34,7 +35,7 @@ const PAGE_HEADERS = {
   "x-content-type-options": "nosniff",
 };
 
-export function createApp({ token, speak, hear, turnsPerMinute }: { token: string; speak: Speak; hear: Hear; turnsPerMinute: number }) {
+export function createApp({ token, speak, hear, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; turnsPerMinute: number; recordings?: string }) {
   const expected = new TextEncoder().encode(`Bearer ${token}`);
   let windowStart = 0;
   let turnsInWindow = 0;
@@ -64,21 +65,23 @@ export function createApp({ token, speak, hear, turnsPerMinute }: { token: strin
     return new Response(keepGoingAudio, { headers: { "content-type": "audio/mpeg" } });
   }
 
-  async function answer(heard: string, now: number, details: Record<string, number> = {}) {
+  async function answer(heard: string, now: number) {
     const text = unfinished.text && now - unfinished.at < UNFINISHED_SENTENCE_TTL ? `${unfinished.text} ${heard}` : heard;
-    console.log(JSON.stringify({ at: new Date(now).toISOString(), heard, text, ...details }));
     if (endsMidSentence(text)) {
       unfinished = { text, at: now };
-      return askToKeepGoing();
+      return { text, reply: await askToKeepGoing() };
     }
     unfinished = { text: "", at: 0 };
-    return speak(`तूने बोला: ${text}`);
+    return { text, reply: await speak(`तूने बोला: ${text}`) };
   }
 
-  async function answerRecording(request: Request, now: number) {
+  async function answerRecording(request: Request, now: number, started: number) {
+    const turn = new Date(now).toISOString();
     const audio = await request.arrayBuffer();
+    const bodyMs = since(started);
     if (!isSpeechWav(audio)) return new Response("Send 16 kHz mono 16-bit WAV", { status: 400 });
-    const started = performance.now();
+    if (recordings) await Bun.write(join(recordings, `${turn.replace(/[:.]/g, "-")}.wav`), audio);
+    const hearingStarted = performance.now();
     let heard: string;
     try {
       heard = cleanTranscript(await hear(new Blob([audio], { type: "audio/wav" })));
@@ -86,36 +89,84 @@ export function createApp({ token, speak, hear, turnsPerMinute }: { token: strin
       console.error("hearing", error);
       return new Response("Could not hear that", { status: 502 });
     }
-    const hearingMs = Math.round(performance.now() - started);
+    const hearingMs = since(hearingStarted);
+    const log = { turn, bytes: audio.byteLength, bodyMs, hearingMs };
     if (!heard) {
-      console.log(JSON.stringify({ at: new Date(now).toISOString(), heard, hearingMs }));
-      return new Response(null, { status: 204 });
+      console.log(JSON.stringify({ ...log, heard }));
+      return new Response(null, { status: 204, headers: { "x-turn": turn } });
     }
-    const reply = await answer(heard, now, { hearingMs });
+    const voiceStarted = performance.now();
+    const { text, reply } = await answer(heard, now);
+    const voiceMs = since(voiceStarted);
     const headers = new Headers(reply.headers);
     headers.set("x-heard", encodeURIComponent(heard));
-    return new Response(reply.body, { status: reply.status, headers });
+    headers.set("x-turn", turn);
+    const done = (firstAudioMs: number, lastAudioMs: number, replyBytes: number) =>
+      console.log(JSON.stringify({ ...log, heard, text, voiceMs, firstAudioMs, lastAudioMs, replyBytes }));
+    if (!reply.body) {
+      done(0, 0, 0);
+      return new Response(null, { status: reply.status, headers });
+    }
+    return new Response(timed(reply.body, started, done), { status: reply.status, headers });
+  }
+
+  async function logPhoneTiming(request: Request) {
+    const body = await request.json().catch(() => null);
+    if (typeof body?.turn !== "string" || !/^[\dTZ:.-]{20,30}$/.test(body.turn)) return new Response("Send the turn and its numbers", { status: 400 });
+    const phone: Record<string, number | string> = { turn: body.turn };
+    for (const key of PHONE_NUMBERS) {
+      if (typeof body[key] === "number" && Number.isFinite(body[key]) && body[key] >= 0 && body[key] < 1e7) phone[key] = Math.round(body[key] * 100) / 100;
+    }
+    if (body.cleanup === "on" || body.cleanup === "off") phone.cleanup = body.cleanup;
+    if (typeof body.mic === "string") phone.mic = body.mic.replace(/[^\w ().,-]/g, "").slice(0, 60);
+    console.log(JSON.stringify({ phone }));
+    return new Response(null, { status: 204 });
   }
 
   return async function handle(request: Request) {
+    const started = performance.now();
     const { pathname } = new URL(request.url);
     const page = PAGES[pathname];
     if (page) {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
       return new Response(Bun.file(join(WEB_DIR, page.file)), { headers: { "content-type": page.type, ...PAGE_HEADERS } });
     }
-    if (pathname !== "/turn") return new Response("Not found", { status: 404 });
+    if (pathname !== "/turn" && pathname !== "/timings") return new Response("Not found", { status: 404 });
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
     if (!authorized(request)) return new Response("Unauthorized", { status: 401 });
     const now = Date.now();
     if (!withinLimit(now)) return new Response("Too many requests", { status: 429 });
+    if (pathname === "/timings") return logPhoneTiming(request);
     const contentType = request.headers.get("content-type") ?? "";
-    if (contentType.startsWith("audio/wav")) return answerRecording(request, now);
+    if (contentType.startsWith("audio/wav")) return answerRecording(request, now, started);
     if (!contentType.startsWith("application/json")) return new Response("Send audio/wav or JSON", { status: 415 });
     const heard = await readText(request);
     if (!heard) return new Response("Send JSON with a text field", { status: 400 });
-    return answer(heard, now);
+    const { text, reply } = await answer(heard, now);
+    console.log(JSON.stringify({ turn: new Date(now).toISOString(), heard, text }));
+    return reply;
   };
+}
+
+function since(start: number) {
+  return Math.round(performance.now() - start);
+}
+
+function timed(body: ReadableStream<Uint8Array>, started: number, done: (first: number, last: number, bytes: number) => void) {
+  let first = 0;
+  let bytes = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (!first) first = since(started);
+        bytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        done(first, since(started), bytes);
+      },
+    }),
+  );
 }
 
 function endsMidSentence(text: string) {

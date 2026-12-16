@@ -1,11 +1,14 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createApp } from "../src/app";
 
 const token = "a".repeat(64);
 
 afterEach(() => setSystemTime());
 
-function setup(turnsPerMinute = 30, heard: string | Error = "kal ka timetable batao") {
+function setup(turnsPerMinute = 30, heard: string | Error = "kal ka timetable batao", folder?: string) {
   const spoken: string[] = [];
   const recordings: Blob[] = [];
   const handle = createApp({
@@ -20,6 +23,7 @@ function setup(turnsPerMinute = 30, heard: string | Error = "kal ka timetable ba
       if (heard instanceof Error) throw heard;
       return heard;
     },
+    recordings: folder,
   });
   return { handle, spoken, recordings };
 }
@@ -179,4 +183,44 @@ test("forgets a cut-off piece after 30 seconds", async () => {
   setSystemTime(new Date("2026-12-15T10:00:31Z"));
   await handle(turn({ text: "attendance batao" }));
   expect(spoken).toEqual(["हाँ, आगे?", "तूने बोला: attendance batao"]);
+});
+
+test("logs how long each part of a recorded turn took once the reply has streamed", async () => {
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
+  const { handle } = setup(30, "kal ka timetable batao");
+  const response = await handle(recording(wav()));
+  const turn = response.headers.get("x-turn");
+  expect(turn).toMatch(/^\d{4}-\d\d-\d\dT/);
+  expect(lines).toEqual([]);
+  await response.text();
+  log.mockRestore();
+  const entry = JSON.parse(lines[0]);
+  expect(entry).toMatchObject({ turn, heard: "kal ka timetable batao", bytes: 32_044, replyBytes: 5 });
+  for (const key of ["bodyMs", "hearingMs", "voiceMs", "firstAudioMs", "lastAudioMs"]) expect(entry[key]).toBeGreaterThanOrEqual(0);
+});
+
+test("keeps each recording on disk only when asked to", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "openbro-"));
+  const audio = wav();
+  await (await setup(30, "hi", folder).handle(recording(audio))).text();
+  const files = readdirSync(folder);
+  expect(files).toHaveLength(1);
+  expect(files[0]).toEndWith(".wav");
+  expect(readFileSync(join(folder, files[0])).equals(Buffer.from(audio))).toBe(true);
+});
+
+test("logs the phone's own timing for a turn, keeping only known numbers", async () => {
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
+  const { handle } = setup();
+  const send = (body: unknown, authorization = `Bearer ${token}`) =>
+    handle(new Request("http://openbro/timings", { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify(body) }));
+  const turn = "2026-12-16T05:10:29.676Z";
+  expect((await send({ turn, waitMs: 1512.345, firstByteMs: 980, sneaky: 5, cleanup: "off", mic: "iPhone Microphone <b>" })).status).toBe(204);
+  expect((await send({ turn: "not a turn", waitMs: 1 })).status).toBe(400);
+  expect((await send({ turn }, "")).status).toBe(401);
+  expect((await handle(new Request("http://openbro/timings"))).status).toBe(405);
+  log.mockRestore();
+  expect(lines.map((line) => JSON.parse(line))).toEqual([{ phone: { turn, waitMs: 1512.35, firstByteMs: 980, cleanup: "off", mic: "iPhone Microphone b" } }]);
 });

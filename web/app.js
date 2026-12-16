@@ -1,5 +1,6 @@
 const TOKEN_KEY = "openbro.token";
 const WAIT_KEY = "openbro.wait";
+const CLEANUP_KEY = "openbro.cleanup";
 const FRAME_MS = 20;
 const PREROLL_FRAMES = 15;
 const TAIL_FRAMES = 15;
@@ -18,6 +19,7 @@ const levelFill = $("level-fill");
 const heardText = $("heard");
 const timingText = $("timing");
 const waitSelect = $("wait");
+const cleanupSelect = $("cleanup");
 
 let session = 0;
 let audio = null;
@@ -33,7 +35,12 @@ let lastVoiceAt = 0;
 
 showScreen();
 waitSelect.value = localStorage.getItem(WAIT_KEY) ?? "1500";
+cleanupSelect.value = localStorage.getItem(CLEANUP_KEY) ?? "on";
 waitSelect.addEventListener("change", () => localStorage.setItem(WAIT_KEY, waitSelect.value));
+cleanupSelect.addEventListener("change", () => {
+  localStorage.setItem(CLEANUP_KEY, cleanupSelect.value);
+  if (phase !== "off") stop();
+});
 toggle.addEventListener("click", () => (phase === "off" ? start() : stop()));
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && phase !== "off") stop();
@@ -56,6 +63,10 @@ function setStatus(text, tone) {
   toggle.dataset.tone = tone;
 }
 
+function authHeaders(type) {
+  return { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}`, "content-type": type };
+}
+
 async function start() {
   const mine = ++session;
   phase = "starting";
@@ -64,21 +75,23 @@ async function start() {
   context.resume();
   try {
     await context.audioWorklet.addModule("/capture.js");
+    const cleanup = cleanupSelect.value === "on";
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: cleanup, noiseSuppression: cleanup, autoGainControl: cleanup },
     });
     if (mine !== session) {
       stream.getTracks().forEach((track) => track.stop());
       context.close();
       return;
     }
+    const track = stream.getAudioTracks()[0];
     const capture = new AudioWorkletNode(context, "capture");
     const silent = context.createGain();
     silent.gain.value = 0;
     context.createMediaStreamSource(stream).connect(capture).connect(silent).connect(context.destination);
     capture.port.onmessage = (event) => onFrame(event.data);
-    stream.getAudioTracks()[0].addEventListener("ended", stop);
-    audio = { context, stream };
+    track.addEventListener("ended", stop);
+    audio = { context, stream, mic: track.label, micRate: track.getSettings().sampleRate ?? 0, cleanup: cleanupSelect.value };
     await context.resume();
     wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
     listen();
@@ -156,16 +169,18 @@ async function finishTurn() {
   const speech = chunks.slice(0, chunks.length - Math.max(0, quietFrames - TAIL_FRAMES));
   chunks = [];
   if (voicedFrames < MIN_VOICED_FRAMES) return listen();
-  const stoppedAt = lastVoiceAt;
-  const sentAt = performance.now();
+  const timing = { waitMs: performance.now() - lastVoiceAt };
   blip();
   setStatus("Thinking", "busy");
   try {
-    const response = await fetch("/turn", {
-      method: "POST",
-      headers: { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}`, "content-type": "audio/wav" },
-      body: toWav(speech, audio.context.sampleRate),
-    });
+    const wavStarted = performance.now();
+    const body = toWav(speech, audio.context.sampleRate);
+    const sent = performance.now();
+    timing.wavMs = sent - wavStarted;
+    timing.uploadBytes = body.size;
+    const response = await fetch("/turn", { method: "POST", headers: authHeaders("audio/wav"), body });
+    const headersAt = performance.now();
+    timing.firstByteMs = headersAt - sent;
     if (mine !== session) return;
     if (response.status === 401) {
       localStorage.removeItem(TOKEN_KEY);
@@ -179,11 +194,16 @@ async function finishTurn() {
     }
     if (!response.ok) throw new Error(`the Mac answered ${response.status}`);
     heardText.textContent = decodeURIComponent(response.headers.get("x-heard") ?? "");
-    const reply = await audio.context.decodeAudioData(await response.arrayBuffer());
+    const bytes = await response.arrayBuffer();
+    const downloaded = performance.now();
+    timing.downloadMs = downloaded - headersAt;
+    const reply = await audio.context.decodeAudioData(bytes);
     if (mine !== session) return;
-    const wait = (sentAt - stoppedAt) / 1000;
-    const answer = (performance.now() - sentAt) / 1000;
-    timingText.textContent = `${wait.toFixed(1)} s wait + ${answer.toFixed(1)} s for the reply`;
+    timing.decodeMs = performance.now() - downloaded;
+    timing.replySeconds = reply.duration;
+    const total = (performance.now() - sent) / 1000;
+    timingText.textContent = `${(timing.waitMs / 1000).toFixed(1)} s wait + ${total.toFixed(1)} s to the reply (first byte ${(timing.firstByteMs / 1000).toFixed(1)}, download ${(timing.downloadMs / 1000).toFixed(1)})`;
+    reportTiming(response.headers.get("x-turn"), timing);
     setStatus("Speaking", "speaking");
     await play(reply);
     if (mine === session) listen();
@@ -192,6 +212,12 @@ async function finishTurn() {
     setStatus(error instanceof TypeError ? "Can't reach the Mac" : `Failed: ${error.message}`, "error");
     setTimeout(() => mine === session && listen(), 1500);
   }
+}
+
+function reportTiming(turn, timing) {
+  if (!turn || !audio) return;
+  const body = JSON.stringify({ turn, ...timing, contextRate: audio.context.sampleRate, micRate: audio.micRate, mic: audio.mic, cleanup: audio.cleanup });
+  fetch("/timings", { method: "POST", headers: authHeaders("application/json"), body }).catch(() => {});
 }
 
 function play(buffer) {
@@ -222,20 +248,39 @@ function rms(samples) {
   return Math.sqrt(sum / samples.length);
 }
 
+function resample(input, rate) {
+  const ratio = rate / TARGET_RATE;
+  const cutoff = 0.9 / ratio;
+  const half = Math.ceil(8 * ratio);
+  const output = new Float32Array(Math.floor(input.length / ratio));
+  for (let i = 0; i < output.length; i++) {
+    const center = i * ratio;
+    let sum = 0;
+    let weight = 0;
+    for (let j = Math.max(0, Math.ceil(center - half)); j <= Math.min(input.length - 1, Math.floor(center + half)); j++) {
+      const x = j - center;
+      const window = 0.5 + 0.5 * Math.cos((Math.PI * x) / (half + 1));
+      const tap = (x === 0 ? cutoff : Math.sin(Math.PI * cutoff * x) / (Math.PI * x)) * window;
+      sum += input[j] * tap;
+      weight += tap;
+    }
+    output[i] = weight ? sum / weight : 0;
+  }
+  return output;
+}
+
 function toWav(frames, rate) {
-  const length = frames.reduce((total, frame) => total + frame.length, 0);
-  const input = new Float32Array(length);
+  const joined = new Float32Array(frames.reduce((total, frame) => total + frame.length, 0));
   let offset = 0;
   for (const frame of frames) {
-    input.set(frame, offset);
+    joined.set(frame, offset);
     offset += frame.length;
   }
-  const ratio = rate / TARGET_RATE;
-  const count = Math.floor(length / ratio);
-  const view = new DataView(new ArrayBuffer(44 + count * 2));
+  const samples = resample(joined, rate);
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
   const write = (at, text) => [...text].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
   write(0, "RIFF");
-  view.setUint32(4, 36 + count * 2, true);
+  view.setUint32(4, 36 + samples.length * 2, true);
   write(8, "WAVE");
   write(12, "fmt ");
   view.setUint32(16, 16, true);
@@ -246,14 +291,10 @@ function toWav(frames, rate) {
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   write(36, "data");
-  view.setUint32(40, count * 2, true);
-  for (let i = 0; i < count; i++) {
-    const from = Math.floor(i * ratio);
-    const to = Math.max(from + 1, Math.min(length, Math.floor((i + 1) * ratio)));
-    let sum = 0;
-    for (let j = from; j < to; j++) sum += input[j];
-    const sample = Math.max(-1, Math.min(1, sum / (to - from)));
-    view.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-  }
+  view.setUint32(40, samples.length * 2, true);
+  samples.forEach((sample, i) => {
+    const clipped = Math.max(-1, Math.min(1, sample));
+    view.setInt16(44 + i * 2, clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff, true);
+  });
   return new Blob([view], { type: "audio/wav" });
 }
