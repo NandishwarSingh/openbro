@@ -17,7 +17,7 @@ export type TalkData = {
 
 const HELLO_TIMEOUT = 5_000;
 const MAX_TURN_BYTES = 1_000_000;
-const PHONE_NUMBERS = ["stopToPlayMs", "stopToReadyMs", "pauseToReadyMs", "decodeMs", "replySeconds", "waitMs", "micRate", "contextRate"];
+const PHONE_NUMBERS = ["stopToPlayMs", "stopToReadyMs", "pauseToReadyMs", "decodeMs", "replySeconds", "waitMs", "unsentBytes", "micRate", "contextRate"];
 
 export function newTalk(): TalkData {
   return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, result: null };

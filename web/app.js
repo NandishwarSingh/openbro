@@ -4,7 +4,7 @@ const TOKEN_KEY = "openbro.token";
 const WAIT_KEY = "openbro.wait";
 const CLEANUP_KEY = "openbro.cleanup";
 const FRAME_MS = 20;
-const EARLY_MS = 500;
+const EARLY_MS = 300;
 const PREROLL_FRAMES = 15;
 const START_FRAMES = 3;
 const MIN_VOICED_FRAMES = 12;
@@ -33,6 +33,8 @@ let quietFrames = 0;
 let voicedFrames = 0;
 let turnFrames = 0;
 let preroll = [];
+let held = [];
+let unsentBytes = 0;
 let downsampler = null;
 let turn = 0;
 let run = 0;
@@ -202,12 +204,18 @@ function onFrame(samples) {
     return;
   }
   if (phase !== "speaking" && phase !== "paused") return;
-  stream(samples);
+  if (phase === "speaking") stream(samples);
+  else {
+    held.push(samples);
+    if (held.length > PREROLL_FRAMES) held.shift();
+  }
   if (level > keepLevel()) {
     loudFrames += 1;
     if (phase === "speaking" || loudFrames >= START_FRAMES) {
       if (phase === "paused") {
         send({ type: "resume", turn });
+        held.forEach(stream);
+        held = [];
         pending = null;
         phase = "speaking";
         setStatus("Hearing you", "speaking");
@@ -229,6 +237,8 @@ function onFrame(samples) {
     }
     run += 1;
     pausedAt = performance.now();
+    unsentBytes = socket?.bufferedAmount ?? 0;
+    held = [];
     phase = "paused";
     send({ type: "pause", turn, run });
   }
@@ -272,6 +282,7 @@ function maybePlay(waited = false) {
     decodeMs: reply.decodeMs ?? 0,
     replySeconds: reply.buffer?.duration ?? 0,
     waitMs: Number(waitSelect.value),
+    unsentBytes,
   };
   send({ type: "played", turn, run, timing });
   if (reply.nothing) {
