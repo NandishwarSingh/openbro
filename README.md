@@ -6,7 +6,7 @@ Early days. Right now the Mac hears a turn with Whisper and speaks back what it 
 
 ## Run
 
-Needs Bun, whisper.cpp (`brew install whisper-cpp`), Tailscale with HTTPS turned on for the tailnet, and two Keychain items: `openbro/token` (the token the phone sends) and `openbro/elevenlabs` (an ElevenLabs API key). Put the Whisper model at `models/ggml-large-v3-turbo-q5_0.bin`.
+Needs Bun, whisper.cpp (`brew install whisper-cpp`), Tailscale with HTTPS turned on for the tailnet, and two Keychain items: `openbro/token` (the token the phone sends) and `openbro/elevenlabs` (an ElevenLabs API key). Put the Whisper model at `models/ggml-large-v3-q5_0.bin` (from huggingface.co/ggerganov/whisper.cpp).
 
     bin/start
 
