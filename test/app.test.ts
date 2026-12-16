@@ -1,12 +1,13 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createApp } from "../src/app";
 
 const token = "a".repeat(64);
 
 afterEach(() => setSystemTime());
 
-function setup(turnsPerMinute = 30) {
+function setup(turnsPerMinute = 30, heard: string | Error = "kal ka timetable batao") {
   const spoken: string[] = [];
+  const recordings: Blob[] = [];
   const handle = createApp({
     token,
     turnsPerMinute,
@@ -14,8 +15,37 @@ function setup(turnsPerMinute = 30) {
       spoken.push(text);
       return new Response("audio", { headers: { "content-type": "audio/mpeg" } });
     },
+    hear: async (audio) => {
+      recordings.push(audio);
+      if (heard instanceof Error) throw heard;
+      return heard;
+    },
   });
-  return { handle, spoken };
+  return { handle, spoken, recordings };
+}
+
+function wav({ rate = 16_000, channels = 1, bits = 16, seconds = 1 } = {}) {
+  const bytes = Math.round(rate * channels * (bits / 8) * seconds);
+  const view = new DataView(new ArrayBuffer(44 + bytes));
+  const write = (at: number, text: string) => [...text].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
+  write(0, "RIFF");
+  view.setUint32(4, 36 + bytes, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, (rate * channels * bits) / 8, true);
+  view.setUint16(32, (channels * bits) / 8, true);
+  view.setUint16(34, bits, true);
+  write(36, "data");
+  view.setUint32(40, bytes, true);
+  return view.buffer;
+}
+
+function recording(body: ArrayBuffer | string, authorization = `Bearer ${token}`) {
+  return new Request("http://openbro/turn", { method: "POST", headers: { "content-type": "audio/wav", authorization }, body });
 }
 
 function turn(body: unknown, authorization = `Bearer ${token}`) {
@@ -50,10 +80,65 @@ test("rejects bodies without usable text", async () => {
   expect(spoken).toEqual([]);
 });
 
-test("only POST /turn exists", async () => {
+test("serves the installable app without a token and nothing else", async () => {
   const { handle } = setup();
+  const page = await handle(new Request("http://openbro/"));
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-type")).toStartWith("text/html");
+  expect(page.headers.get("content-security-policy")).toContain("default-src 'self'");
+  expect(await page.text()).toContain('rel="manifest"');
+  const manifest = await (await handle(new Request("http://openbro/manifest.webmanifest"))).json();
+  expect(manifest.display).toBe("standalone");
+  for (const icon of manifest.icons) expect((await handle(new Request(`http://openbro${icon.src}`))).status).toBe(200);
+  for (const path of ["/app.js", "/capture.js", "/style.css", "/icon-180.png"]) {
+    expect((await handle(new Request(`http://openbro${path}`))).status).toBe(200);
+  }
+  expect((await handle(new Request("http://openbro/", { method: "POST" }))).status).toBe(405);
   expect((await handle(new Request("http://openbro/other", { method: "POST" }))).status).toBe(404);
+  expect((await handle(new Request("http://openbro/web/app.js"))).status).toBe(404);
   expect((await handle(new Request("http://openbro/turn"))).status).toBe(405);
+});
+
+test("hears a recording and speaks back what Whisper heard", async () => {
+  const { handle, spoken, recordings } = setup(30, " हाँ भाई, DBMS वाली PDF खोल दे\n");
+  const response = await handle(recording(wav()));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("audio/mpeg");
+  expect(decodeURIComponent(response.headers.get("x-heard") ?? "")).toBe("हाँ भाई, DBMS वाली PDF खोल दे");
+  expect(await response.text()).toBe("audio");
+  expect(recordings).toHaveLength(1);
+  expect(spoken).toEqual(["तूने बोला: हाँ भाई, DBMS वाली PDF खोल दे"]);
+});
+
+test("answers a recording with only noise in it with no content", async () => {
+  for (const heard of ["", "  ", "[संगीत]", "(music) *sighs*"]) {
+    const { handle, spoken } = setup(30, heard);
+    expect((await handle(recording(wav()))).status).toBe(204);
+    expect(spoken).toEqual([]);
+  }
+});
+
+test("rejects recordings that are not 16 kHz mono 16-bit WAV before hearing them", async () => {
+  const { handle, recordings } = setup();
+  for (const body of [wav({ rate: 44_100 }), wav({ channels: 2 }), wav({ bits: 8 }), wav({ seconds: 0.1 }), wav({ seconds: 32 }), "x".repeat(9000)]) {
+    expect((await handle(recording(body))).status).toBe(400);
+  }
+  expect((await handle(recording(wav(), ""))).status).toBe(401);
+  expect(recordings).toEqual([]);
+});
+
+test("refuses other content types", async () => {
+  const { handle } = setup();
+  const request = new Request("http://openbro/turn", { method: "POST", headers: { "content-type": "text/plain", authorization: `Bearer ${token}` }, body: "hi" });
+  expect((await handle(request)).status).toBe(415);
+});
+
+test("says so when hearing fails", async () => {
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  const { handle, spoken } = setup(30, new Error("whisper is down"));
+  expect((await handle(recording(wav()))).status).toBe(502);
+  expect(spoken).toEqual([]);
+  quiet.mockRestore();
 });
 
 test("limits turns per minute", async () => {

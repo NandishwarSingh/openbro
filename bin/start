@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
+cd "$(dirname "$0")/.."
 OPENBRO_HOST="$(tailscale ip -4)"
 OPENBRO_TOKEN="$(security find-generic-password -s openbro/token -w)"
 ELEVENLABS_API_KEY="$(security find-generic-password -s openbro/elevenlabs -w)"
 export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY
-exec bun run "$(dirname "$0")/../src/server.ts"
+whisper-server -m models/ggml-large-v3-turbo-q5_0.bin --host 127.0.0.1 --port 7701 -l hi -sns \
+  --prompt "हाँ भाई, DBMS वाली PDF खोल दे और VTOP पे attendance बता।" >/dev/null 2>&1 &
+whisper=$!
+trap 'kill "$whisper" 2>/dev/null' EXIT INT TERM
+bun run src/server.ts

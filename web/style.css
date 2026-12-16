@@ -1,0 +1,157 @@
+:root {
+  color-scheme: dark;
+  --bg: #111111;
+  --panel: #181818;
+  --fg: #ededed;
+  --muted: #8b8b8b;
+  --line: #2a2a2a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 17px/1.4 -apple-system, system-ui, sans-serif;
+  padding: calc(env(safe-area-inset-top) + 16px) 20px calc(env(safe-area-inset-bottom) + 16px);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+}
+
+main[hidden],
+form[hidden] {
+  display: none;
+}
+
+#toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+#toggle[data-tone="listening"] #dot {
+  background: #4cc38a;
+}
+
+#toggle[data-tone="speaking"] #dot {
+  background: #5aa9e6;
+}
+
+#toggle[data-tone="busy"] #dot {
+  background: #e6b450;
+}
+
+#toggle[data-tone="error"] #dot {
+  background: #e5484d;
+}
+
+#level {
+  height: 4px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+#level-fill {
+  width: 0;
+  height: 100%;
+  background: var(--fg);
+}
+
+#heard {
+  min-height: 2.8em;
+  margin: 0;
+  font-size: 20px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+#timing {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+select,
+input,
+button {
+  font: inherit;
+}
+
+select {
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px 8px;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 30vh;
+}
+
+form label {
+  color: var(--muted);
+}
+
+form input {
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+form button {
+  background: var(--fg);
+  color: var(--bg);
+  border: 0;
+  border-radius: 4px;
+  padding: 12px;
+}
