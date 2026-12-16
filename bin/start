@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-OPENBRO_HOST=127.0.0.1
+OPENBRO_HOST="$(tailscale ip -4)"
 OPENBRO_TOKEN="$(security find-generic-password -s openbro/token -w)"
 ELEVENLABS_API_KEY="$(security find-generic-password -s openbro/elevenlabs -w)"
 export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY

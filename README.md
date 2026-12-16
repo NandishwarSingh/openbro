@@ -10,7 +10,7 @@ Needs Bun, whisper.cpp (`brew install whisper-cpp`), Tailscale with HTTPS turned
 
     bin/start
 
-The service listens only on localhost. Once, run `tailscale serve --bg 7700` so Tailscale serves it over HTTPS at the Mac's tailnet name, to devices on the tailnet only; the phone needs HTTPS for the mic. On the iPhone, open that address in Safari, then Share, Add to Home Screen, and paste the token once inside the app.
+The service listens only on the Mac's Tailscale address. My VPS serves it over HTTPS at openbro.nandishwarsingh.com with Caddy, proxying to that address over Tailscale; the phone needs HTTPS for the mic, and the VPS is closer to the Mac than Tailscale's relays. On the iPhone, open that address in Safari, then Share, Add to Home Screen, and paste the token once inside the app.
 
 ## Test
 

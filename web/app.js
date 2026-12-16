@@ -1,13 +1,14 @@
+import { Downsampler, rms, splitReply, toPcm16 } from "/audio.js";
+
 const TOKEN_KEY = "openbro.token";
 const WAIT_KEY = "openbro.wait";
 const CLEANUP_KEY = "openbro.cleanup";
 const FRAME_MS = 20;
+const EARLY_MS = 500;
 const PREROLL_FRAMES = 15;
-const TAIL_FRAMES = 15;
 const START_FRAMES = 3;
 const MIN_VOICED_FRAMES = 12;
-const MAX_TURN_FRAMES = 1500;
-const TARGET_RATE = 16000;
+const MAX_TURN_FRAMES = 1450;
 
 const $ = (id) => document.getElementById(id);
 const pairForm = $("pair");
@@ -23,15 +24,21 @@ const cleanupSelect = $("cleanup");
 
 let session = 0;
 let audio = null;
+let socket = null;
 let wakeLock = null;
 let phase = "off";
 let floor = 0.002;
 let loudFrames = 0;
 let quietFrames = 0;
 let voicedFrames = 0;
+let turnFrames = 0;
 let preroll = [];
-let chunks = [];
+let downsampler = null;
+let turn = 0;
+let run = 0;
+let pausedAt = 0;
 let lastVoiceAt = 0;
+let pending = null;
 
 showScreen();
 waitSelect.value = localStorage.getItem(WAIT_KEY) ?? "1500";
@@ -63,8 +70,8 @@ function setStatus(text, tone) {
   toggle.dataset.tone = tone;
 }
 
-function authHeaders(type) {
-  return { authorization: `Bearer ${localStorage.getItem(TOKEN_KEY)}`, "content-type": type };
+function send(message) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
 }
 
 async function start() {
@@ -94,7 +101,7 @@ async function start() {
     audio = { context, stream, mic: track.label, micRate: track.getSettings().sampleRate ?? 0, cleanup: cleanupSelect.value };
     await context.resume();
     wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
-    listen();
+    connect(mine);
   } catch (error) {
     context.close().catch(() => {});
     if (mine !== session) return;
@@ -103,14 +110,52 @@ async function start() {
   }
 }
 
+function connect(mine) {
+  setStatus("Connecting", "busy");
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/talk`);
+  ws.binaryType = "arraybuffer";
+  socket = ws;
+  ws.onopen = () => {
+    send({ type: "hello", token: localStorage.getItem(TOKEN_KEY), mic: audio.mic, micRate: audio.micRate, contextRate: audio.context.sampleRate, cleanup: audio.cleanup });
+  };
+  ws.onmessage = (event) => {
+    if (mine !== session) return;
+    if (typeof event.data !== "string") return onReply(splitReply(event.data));
+    const message = JSON.parse(event.data);
+    if (message.type === "ready") listen();
+    else if (message.type === "nothing" && message.turn === turn && message.run === run) {
+      pending = { nothing: true, receivedAt: performance.now() };
+      maybePlay();
+    } else if (message.type === "error") {
+      setStatus(message.message, "error");
+      setTimeout(() => mine === session && listen(), 1500);
+    }
+  };
+  ws.onclose = (event) => {
+    if (mine !== session) return;
+    if (event.code === 4001) {
+      localStorage.removeItem(TOKEN_KEY);
+      stop();
+      showScreen();
+      return;
+    }
+    phase = "connecting";
+    setStatus("Can't reach the Mac, retrying", "error");
+    setTimeout(() => mine === session && connect(mine), 1500);
+  };
+}
+
 function stop() {
   session += 1;
   phase = "off";
+  socket?.close();
+  socket = null;
   audio?.stream.getTracks().forEach((track) => track.stop());
   audio?.context.close();
   audio = null;
   wakeLock?.release().catch(() => {});
   wakeLock = null;
+  pending = null;
   levelFill.style.width = "0";
   setStatus("Tap to start", "off");
 }
@@ -119,7 +164,14 @@ function listen() {
   phase = "waiting";
   loudFrames = 0;
   preroll = [];
+  pending = null;
   setStatus("Listening", "listening");
+}
+
+function stream(samples) {
+  turnFrames += 1;
+  const pcm = toPcm16(downsampler.push(samples));
+  if (pcm.length) send(pcm.buffer);
 }
 
 function onFrame(samples) {
@@ -135,23 +187,56 @@ function onFrame(samples) {
     }
     loudFrames += 1;
     if (loudFrames < START_FRAMES) return;
-    phase = "speaking";
-    chunks = preroll;
+    turn += 1;
+    run = 0;
+    turnFrames = 0;
+    downsampler = new Downsampler(audio.context.sampleRate);
+    send({ type: "start", turn });
+    preroll.forEach(stream);
     preroll = [];
+    phase = "speaking";
     quietFrames = 0;
     voicedFrames = loudFrames;
     lastVoiceAt = performance.now();
     setStatus("Hearing you", "speaking");
-  } else if (phase === "speaking") {
-    chunks.push(samples);
-    if (level > keepLevel()) {
+    return;
+  }
+  if (phase !== "speaking" && phase !== "paused") return;
+  stream(samples);
+  if (level > keepLevel()) {
+    loudFrames += 1;
+    if (phase === "speaking" || loudFrames >= START_FRAMES) {
+      if (phase === "paused") {
+        send({ type: "resume", turn });
+        pending = null;
+        phase = "speaking";
+        setStatus("Hearing you", "speaking");
+      }
       quietFrames = 0;
       voicedFrames += 1;
       lastVoiceAt = performance.now();
-    } else {
-      quietFrames += 1;
+      return;
     }
-    if (quietFrames * FRAME_MS >= Number(waitSelect.value) || chunks.length >= MAX_TURN_FRAMES) finishTurn();
+  } else {
+    loudFrames = 0;
+  }
+  quietFrames += 1;
+  const tooLong = turnFrames >= MAX_TURN_FRAMES;
+  if (phase === "speaking" && (quietFrames * FRAME_MS >= EARLY_MS || tooLong)) {
+    if (voicedFrames < MIN_VOICED_FRAMES) {
+      send({ type: "cancel", turn });
+      return listen();
+    }
+    run += 1;
+    pausedAt = performance.now();
+    phase = "paused";
+    send({ type: "pause", turn, run });
+  }
+  if (phase === "paused") {
+    if (quietFrames * FRAME_MS >= Number(waitSelect.value) || tooLong) {
+      if (!pending) setStatus("Thinking", "busy");
+      maybePlay(true);
+    }
   }
 }
 
@@ -163,61 +248,42 @@ function keepLevel() {
   return Math.max(floor * 2, 0.006);
 }
 
-async function finishTurn() {
+async function onReply({ header, audio: bytes }) {
+  if (header.turn !== turn || header.run !== run || phase !== "paused") return;
   const mine = session;
-  phase = "busy";
-  const speech = chunks.slice(0, chunks.length - Math.max(0, quietFrames - TAIL_FRAMES));
-  chunks = [];
-  if (voicedFrames < MIN_VOICED_FRAMES) return listen();
-  const timing = { waitMs: performance.now() - lastVoiceAt };
-  blip();
-  setStatus("Thinking", "busy");
-  try {
-    const wavStarted = performance.now();
-    const body = toWav(speech, audio.context.sampleRate);
-    const sent = performance.now();
-    timing.wavMs = sent - wavStarted;
-    timing.uploadBytes = body.size;
-    const response = await fetch("/turn", { method: "POST", headers: authHeaders("audio/wav"), body });
-    const headersAt = performance.now();
-    timing.firstByteMs = headersAt - sent;
-    if (mine !== session) return;
-    if (response.status === 401) {
-      localStorage.removeItem(TOKEN_KEY);
-      stop();
-      showScreen();
-      return;
-    }
-    if (response.status === 204) {
-      heardText.textContent = "Didn't catch anything";
-      return listen();
-    }
-    if (!response.ok) throw new Error(`the Mac answered ${response.status}`);
-    heardText.textContent = decodeURIComponent(response.headers.get("x-heard") ?? "");
-    const bytes = await response.arrayBuffer();
-    const downloaded = performance.now();
-    timing.downloadMs = downloaded - headersAt;
-    const reply = await audio.context.decodeAudioData(bytes);
-    if (mine !== session) return;
-    timing.decodeMs = performance.now() - downloaded;
-    timing.replySeconds = reply.duration;
-    const total = (performance.now() - sent) / 1000;
-    timingText.textContent = `${(timing.waitMs / 1000).toFixed(1)} s wait + ${total.toFixed(1)} s to the reply (first byte ${(timing.firstByteMs / 1000).toFixed(1)}, download ${(timing.downloadMs / 1000).toFixed(1)})`;
-    reportTiming(response.headers.get("x-turn"), timing);
-    setStatus("Speaking", "speaking");
-    await play(reply);
-    if (mine === session) listen();
-  } catch (error) {
-    if (mine !== session) return;
-    setStatus(error instanceof TypeError ? "Can't reach the Mac" : `Failed: ${error.message}`, "error");
-    setTimeout(() => mine === session && listen(), 1500);
-  }
+  const receivedAt = performance.now();
+  const decodeStarted = performance.now();
+  const buffer = await audio.context.decodeAudioData(bytes);
+  if (mine !== session || header.turn !== turn || header.run !== run || phase !== "paused") return;
+  pending = { header, buffer, receivedAt, decodeMs: performance.now() - decodeStarted };
+  maybePlay();
 }
 
-function reportTiming(turn, timing) {
-  if (!turn || !audio) return;
-  const body = JSON.stringify({ turn, ...timing, contextRate: audio.context.sampleRate, micRate: audio.micRate, mic: audio.mic, cleanup: audio.cleanup });
-  fetch("/timings", { method: "POST", headers: authHeaders("application/json"), body }).catch(() => {});
+function maybePlay(waited = false) {
+  const quietEnough = waited || quietFrames * FRAME_MS >= Number(waitSelect.value) || turnFrames >= MAX_TURN_FRAMES;
+  if (phase !== "paused" || !pending || !quietEnough) return;
+  const reply = pending;
+  pending = null;
+  const now = performance.now();
+  const timing = {
+    stopToPlayMs: now - lastVoiceAt,
+    stopToReadyMs: reply.receivedAt - lastVoiceAt,
+    pauseToReadyMs: reply.receivedAt - pausedAt,
+    decodeMs: reply.decodeMs ?? 0,
+    replySeconds: reply.buffer?.duration ?? 0,
+    waitMs: Number(waitSelect.value),
+  };
+  send({ type: "played", turn, run, timing });
+  if (reply.nothing) {
+    heardText.textContent = "Didn't catch anything";
+    return listen();
+  }
+  heardText.textContent = reply.header.heard;
+  timingText.textContent = `Reply ${(timing.stopToPlayMs / 1000).toFixed(1)} s after you stopped (ready at ${(timing.stopToReadyMs / 1000).toFixed(1)} s)`;
+  phase = "playing";
+  setStatus("Speaking", "speaking");
+  const mine = session;
+  play(reply.buffer).then(() => mine === session && listen());
 }
 
 function play(buffer) {
@@ -228,73 +294,4 @@ function play(buffer) {
     source.onended = resolve;
     source.start();
   });
-}
-
-function blip() {
-  const { context } = audio;
-  const tone = context.createOscillator();
-  const gain = context.createGain();
-  tone.frequency.value = 660;
-  gain.gain.setValueAtTime(0.05, context.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.08);
-  tone.connect(gain).connect(context.destination);
-  tone.start();
-  tone.stop(context.currentTime + 0.08);
-}
-
-function rms(samples) {
-  let sum = 0;
-  for (const sample of samples) sum += sample * sample;
-  return Math.sqrt(sum / samples.length);
-}
-
-function resample(input, rate) {
-  const ratio = rate / TARGET_RATE;
-  const cutoff = 0.9 / ratio;
-  const half = Math.ceil(8 * ratio);
-  const output = new Float32Array(Math.floor(input.length / ratio));
-  for (let i = 0; i < output.length; i++) {
-    const center = i * ratio;
-    let sum = 0;
-    let weight = 0;
-    for (let j = Math.max(0, Math.ceil(center - half)); j <= Math.min(input.length - 1, Math.floor(center + half)); j++) {
-      const x = j - center;
-      const window = 0.5 + 0.5 * Math.cos((Math.PI * x) / (half + 1));
-      const tap = (x === 0 ? cutoff : Math.sin(Math.PI * cutoff * x) / (Math.PI * x)) * window;
-      sum += input[j] * tap;
-      weight += tap;
-    }
-    output[i] = weight ? sum / weight : 0;
-  }
-  return output;
-}
-
-function toWav(frames, rate) {
-  const joined = new Float32Array(frames.reduce((total, frame) => total + frame.length, 0));
-  let offset = 0;
-  for (const frame of frames) {
-    joined.set(frame, offset);
-    offset += frame.length;
-  }
-  const samples = resample(joined, rate);
-  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
-  const write = (at, text) => [...text].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
-  write(0, "RIFF");
-  view.setUint32(4, 36 + samples.length * 2, true);
-  write(8, "WAVE");
-  write(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, TARGET_RATE, true);
-  view.setUint32(28, TARGET_RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  write(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-  samples.forEach((sample, i) => {
-    const clipped = Math.max(-1, Math.min(1, sample));
-    view.setInt16(44 + i * 2, clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff, true);
-  });
-  return new Blob([view], { type: "audio/wav" });
 }

@@ -1,0 +1,193 @@
+import type { ServerWebSocket, WebSocketHandler } from "bun";
+import { join } from "node:path";
+import { cleanTranscript, type createConversation } from "./conversation";
+
+type Hear = (audio: Blob) => Promise<string>;
+type Result = { run: number; heard: string; text: string; hearingMs: number; voiceMs: number };
+
+export type TalkData = {
+  authed: boolean;
+  turn: number;
+  generation: number;
+  chunks: Uint8Array[];
+  bytes: number;
+  result: Result | null;
+  helloTimer?: ReturnType<typeof setTimeout>;
+};
+
+const HELLO_TIMEOUT = 5_000;
+const MAX_TURN_BYTES = 1_000_000;
+const PHONE_NUMBERS = ["stopToPlayMs", "stopToReadyMs", "pauseToReadyMs", "decodeMs", "replySeconds", "waitMs", "micRate", "contextRate"];
+
+export function newTalk(): TalkData {
+  return { authed: false, turn: 0, generation: 0, chunks: [], bytes: 0, result: null };
+}
+
+export function createTalk({
+  checkToken,
+  withinLimit,
+  hear,
+  conversation,
+  recordings,
+}: {
+  checkToken: (given: unknown) => boolean;
+  withinLimit: () => boolean;
+  hear: Hear;
+  conversation: ReturnType<typeof createConversation>;
+  recordings?: string;
+}): WebSocketHandler<TalkData> {
+  function reset(talk: TalkData, turn = 0) {
+    talk.turn = turn;
+    talk.generation += 1;
+    talk.chunks = [];
+    talk.bytes = 0;
+    talk.result = null;
+  }
+
+  async function runTurn(ws: ServerWebSocket<TalkData>, run: number) {
+    const talk = ws.data;
+    const generation = ++talk.generation;
+    const turn = talk.turn;
+    if (!withinLimit()) return send(ws, { type: "error", message: "Too many turns, wait a minute" });
+    const started = performance.now();
+    let heard: string;
+    try {
+      heard = cleanTranscript(await hear(new Blob([wav(talk.chunks, talk.bytes)], { type: "audio/wav" })));
+    } catch (error) {
+      console.error("hearing", error);
+      if (generation === talk.generation) send(ws, { type: "error", message: "Could not hear that" });
+      return;
+    }
+    const hearingMs = since(started);
+    if (generation !== talk.generation) return;
+    if (!heard) {
+      talk.result = { run, heard, text: "", hearingMs, voiceMs: 0 };
+      return send(ws, { type: "nothing", turn, run });
+    }
+    const text = conversation.join(heard);
+    const voiceStarted = performance.now();
+    const response = await conversation.voice(text);
+    const audio = response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+    const voiceMs = since(voiceStarted);
+    if (generation !== talk.generation) return;
+    if (!audio) return send(ws, { type: "error", message: "The voice failed" });
+    talk.result = { run, heard, text, hearingMs, voiceMs };
+    ws.send(frame({ type: "reply", turn, run, heard, text, hearingMs, voiceMs }, audio));
+  }
+
+  function finish(talk: TalkData, run: number, timing: unknown) {
+    const result = talk.result;
+    if (!result || result.run !== run) return;
+    if (result.text) conversation.commit(result.text);
+    const at = new Date().toISOString();
+    const bytes = talk.bytes;
+    const audio = recordings ? wav(talk.chunks, bytes) : null;
+    reset(talk);
+    console.log(JSON.stringify({ at, bytes, runs: run, ...result, phone: numbers(timing, PHONE_NUMBERS) }));
+    if (recordings && audio) void Bun.write(join(recordings, `${at.replace(/[:.]/g, "-")}.wav`), audio);
+  }
+
+  function onText(ws: ServerWebSocket<TalkData>, raw: string) {
+    const talk = ws.data;
+    const message = parse(raw);
+    if (!message) return;
+    if (!talk.authed) {
+      if (message.type !== "hello" || !withinLimit() || !checkToken(message.token)) return ws.close(4001, "Unauthorized");
+      talk.authed = true;
+      clearTimeout(talk.helloTimer);
+      console.log(JSON.stringify({ connected: new Date().toISOString(), mic: String(message.mic ?? "").replace(/[^\w ().,-]/g, "").slice(0, 60), cleanup: message.cleanup === "off" ? "off" : "on", ...numbers(message, PHONE_NUMBERS) }));
+      return send(ws, { type: "ready" });
+    }
+    const turn = Number(message.turn);
+    if (!Number.isInteger(turn) || turn <= 0) return;
+    if (message.type === "start") return reset(talk, turn);
+    if (turn !== talk.turn) return;
+    if (message.type === "pause" && Number.isInteger(message.run) && talk.bytes > 0) return void runTurn(ws, message.run as number);
+    if (message.type === "resume") {
+      talk.generation += 1;
+      talk.result = null;
+      return;
+    }
+    if (message.type === "cancel") return reset(talk);
+    if (message.type === "played") return finish(talk, Number(message.run), message.timing);
+  }
+
+  return {
+    maxPayloadLength: 64 * 1024,
+    open(ws) {
+      ws.data.helloTimer = setTimeout(() => ws.data.authed || ws.close(4001, "Unauthorized"), HELLO_TIMEOUT);
+    },
+    message(ws, message) {
+      if (typeof message === "string") return onText(ws, message);
+      const talk = ws.data;
+      if (!talk.authed || !talk.turn || message.byteLength % 2 || talk.bytes + message.byteLength > MAX_TURN_BYTES) return;
+      talk.chunks.push(new Uint8Array(message));
+      talk.bytes += message.byteLength;
+    },
+    close(ws) {
+      clearTimeout(ws.data.helloTimer);
+      ws.data.generation += 1;
+    },
+  };
+}
+
+function send(ws: ServerWebSocket<TalkData>, message: object) {
+  ws.send(JSON.stringify(message));
+}
+
+function parse(raw: string): Record<string, unknown> | null {
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" && typeof value.type === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function numbers(source: unknown, keys: string[]) {
+  const picked: Record<string, number> = {};
+  if (!source || typeof source !== "object") return picked;
+  for (const key of keys) {
+    const value = (source as Record<string, unknown>)[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 1e7) picked[key] = Math.round(value * 100) / 100;
+  }
+  return picked;
+}
+
+function since(start: number) {
+  return Math.round(performance.now() - start);
+}
+
+function frame(header: object, audio: Uint8Array) {
+  const json = new TextEncoder().encode(JSON.stringify(header));
+  const out = new Uint8Array(4 + json.length + audio.length);
+  new DataView(out.buffer).setUint32(0, json.length);
+  out.set(json, 4);
+  out.set(audio, 4 + json.length);
+  return out;
+}
+
+function wav(chunks: Uint8Array[], bytes: number) {
+  const out = new Uint8Array(44 + bytes);
+  const view = new DataView(out.buffer);
+  const write = (at: number, text: string) => [...text].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
+  write(0, "RIFF");
+  view.setUint32(4, 36 + bytes, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16_000, true);
+  view.setUint32(28, 32_000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  write(36, "data");
+  view.setUint32(40, bytes, true);
+  let offset = 44;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
