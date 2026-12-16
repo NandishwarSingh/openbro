@@ -1,15 +1,13 @@
 import { Downsampler, rms, splitReply, toPcm16 } from "/audio.js";
 
 const TOKEN_KEY = "openbro.token";
-const WAIT_KEY = "openbro.wait";
 const CLEANUP_KEY = "openbro.cleanup";
-const FRAME_MS = 20;
-const EARLY_MS = 300;
-const PREROLL_FRAMES = 15;
-const START_FRAMES = 3;
-const MIN_VOICED_FRAMES = 12;
+const HOLD_MS = 400;
+const PREROLL_FRAMES = 10;
+const MIN_TURN_FRAMES = 15;
 const MAX_TURN_FRAMES = 1450;
 const AUDIO_RATE = 24000;
+const IDLE_TEXT = "Tap or hold to talk";
 
 const $ = (id) => document.getElementById(id);
 const pairForm = $("pair");
@@ -21,40 +19,39 @@ const levelFill = $("level-fill");
 const heardText = $("heard");
 const saidText = $("said");
 const timingText = $("timing");
-const waitSelect = $("wait");
 const cleanupSelect = $("cleanup");
+const micOff = $("micoff");
 
 let session = 0;
+let mic = "off";
 let audio = null;
 let socket = null;
+let ready = false;
+let outbox = [];
 let wakeLock = null;
-let phase = "off";
-let floor = 0.002;
-let loudFrames = 0;
-let quietFrames = 0;
-let voicedFrames = 0;
-let turnFrames = 0;
+let turnState = "idle";
+let press = null;
 let preroll = [];
-let held = [];
-let unsentBytes = 0;
 let downsampler = null;
 let turn = 0;
-let run = 0;
-let pausedAt = 0;
-let lastVoiceAt = 0;
-let pending = null;
+let turnFrames = 0;
+let sentAt = 0;
+let unsentBytes = 0;
+let player = null;
 
 showScreen();
-waitSelect.value = localStorage.getItem(WAIT_KEY) ?? "1500";
 cleanupSelect.value = localStorage.getItem(CLEANUP_KEY) ?? "on";
-waitSelect.addEventListener("change", () => localStorage.setItem(WAIT_KEY, waitSelect.value));
 cleanupSelect.addEventListener("change", () => {
   localStorage.setItem(CLEANUP_KEY, cleanupSelect.value);
-  if (phase !== "off") stop();
+  stop();
 });
-toggle.addEventListener("click", () => (phase === "off" ? start() : stop()));
+toggle.addEventListener("pointerdown", onPress);
+toggle.addEventListener("pointerup", onRelease);
+toggle.addEventListener("pointercancel", onRelease);
+toggle.addEventListener("contextmenu", (event) => event.preventDefault());
+micOff.addEventListener("click", stop);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && phase !== "off") stop();
+  if (document.hidden) stop();
 });
 pairForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -75,13 +72,38 @@ function setStatus(text, tone) {
 }
 
 function send(message) {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
+  if (ready && socket?.readyState === WebSocket.OPEN) socket.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
+  else outbox.push(message);
+}
+
+function onPress(event) {
+  event.preventDefault();
+  if (turnState === "recording") {
+    press = { at: performance.now(), ends: true };
+    return;
+  }
+  press = { at: performance.now(), ends: false };
+  if (mic === "off") start();
+  interrupt();
+  beginTurn();
+  const mine = press;
+  setTimeout(() => press === mine && turnState === "recording" && setStatus("Recording, let go to send", "speaking"), HOLD_MS);
+}
+
+function onRelease(event) {
+  event.preventDefault();
+  if (!press) return;
+  const ends = press.ends || performance.now() - press.at >= HOLD_MS;
+  press = null;
+  if (turnState !== "recording") return;
+  if (ends) finishTurn();
+  else setStatus("Recording, tap to send", "speaking");
 }
 
 async function start() {
   const mine = ++session;
-  phase = "starting";
-  setStatus("Starting", "busy");
+  mic = "starting";
+  micOff.hidden = false;
   const context = new AudioContext();
   context.resume();
   try {
@@ -105,6 +127,7 @@ async function start() {
     audio = { context, stream, mic: track.label, micRate: track.getSettings().sampleRate ?? 0, cleanup: cleanupSelect.value };
     await context.resume();
     wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
+    mic = "on";
     connect(mine);
   } catch (error) {
     context.close().catch(() => {});
@@ -115,35 +138,43 @@ async function start() {
 }
 
 function connect(mine) {
-  setStatus("Connecting", "busy");
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/talk`);
   ws.binaryType = "arraybuffer";
   socket = ws;
   ws.onopen = () => {
-    send({ type: "hello", token: localStorage.getItem(TOKEN_KEY), audioRate: AUDIO_RATE, mic: audio.mic, micRate: audio.micRate, contextRate: audio.context.sampleRate, cleanup: audio.cleanup });
+    ws.send(JSON.stringify({ type: "hello", token: localStorage.getItem(TOKEN_KEY), audioRate: AUDIO_RATE, mic: audio.mic, micRate: audio.micRate, contextRate: audio.context.sampleRate, cleanup: audio.cleanup }));
   };
   ws.onmessage = (event) => {
     if (mine !== session) return;
     if (typeof event.data !== "string") return onReply(splitReply(event.data));
     const message = JSON.parse(event.data);
-    if (message.type === "ready") listen();
-    else if (message.type === "nothing" && message.turn === turn && message.run === run) {
-      pending = { nothing: true, receivedAt: performance.now() };
-      maybePlay();
+    if (message.type === "ready") {
+      ready = true;
+      const waiting = outbox;
+      outbox = [];
+      waiting.forEach(send);
+      if (turnState === "idle") setStatus(IDLE_TEXT, "listening");
+    } else if (message.type === "nothing" && message.turn === turn && turnState === "thinking") {
+      send({ type: "played", turn, run: 1, timing: { sendToReadyMs: performance.now() - sentAt, unsentBytes } });
+      heardText.textContent = "Didn't catch anything";
+      saidText.textContent = "";
+      idle();
     } else if (message.type === "error") {
       setStatus(message.message, "error");
-      setTimeout(() => mine === session && listen(), 1500);
+      turnState = "idle";
     }
   };
   ws.onclose = (event) => {
     if (mine !== session) return;
+    ready = false;
+    outbox = [];
     if (event.code === 4001) {
       localStorage.removeItem(TOKEN_KEY);
       stop();
       showScreen();
       return;
     }
-    phase = "connecting";
+    if (turnState !== "playing") turnState = "idle";
     setStatus("Can't reach the Mac, retrying", "error");
     setTimeout(() => mine === session && connect(mine), 1500);
   };
@@ -151,162 +182,108 @@ function connect(mine) {
 
 function stop() {
   session += 1;
-  phase = "off";
+  mic = "off";
+  ready = false;
+  outbox = [];
+  press = null;
   socket?.close();
   socket = null;
+  player?.stop();
+  player = null;
   audio?.stream.getTracks().forEach((track) => track.stop());
   audio?.context.close();
   audio = null;
   wakeLock?.release().catch(() => {});
   wakeLock = null;
-  pending = null;
+  turnState = "idle";
+  preroll = [];
+  micOff.hidden = true;
   levelFill.style.width = "0";
-  setStatus("Tap to start", "off");
+  setStatus(IDLE_TEXT, "off");
 }
 
-function listen() {
-  phase = "waiting";
-  loudFrames = 0;
+function idle() {
+  turnState = "idle";
+  setStatus(IDLE_TEXT, "listening");
+}
+
+function interrupt() {
+  if (turnState === "playing") {
+    turnState = "idle";
+    player?.stop();
+    player = null;
+  }
+  if (turnState === "thinking") send({ type: "cancel", turn });
+}
+
+function beginTurn() {
+  turn += 1;
+  turnFrames = 0;
+  downsampler = null;
+  turnState = "recording";
+  send({ type: "start", turn });
+  preroll.forEach(stream);
   preroll = [];
-  pending = null;
-  setStatus("Listening", "listening");
+  turnFrames = 0;
+  setStatus("Recording", "speaking");
 }
 
 function stream(samples) {
+  downsampler ??= new Downsampler(audio.context.sampleRate, AUDIO_RATE);
   turnFrames += 1;
   const pcm = toPcm16(downsampler.push(samples));
   if (pcm.length) send(pcm.buffer);
 }
 
 function onFrame(samples) {
-  const level = rms(samples);
-  levelFill.style.width = `${Math.min(100, Math.sqrt(level) * 250)}%`;
-  if (phase === "waiting") {
+  levelFill.style.width = `${Math.min(100, Math.sqrt(rms(samples)) * 250)}%`;
+  if (turnState !== "recording") {
     preroll.push(samples);
     if (preroll.length > PREROLL_FRAMES) preroll.shift();
-    if (level <= startLevel()) {
-      loudFrames = 0;
-      floor = floor * 0.95 + level * 0.05;
-      return;
-    }
-    loudFrames += 1;
-    if (loudFrames < START_FRAMES) return;
-    turn += 1;
-    run = 0;
-    turnFrames = 0;
-    downsampler = new Downsampler(audio.context.sampleRate, AUDIO_RATE);
-    send({ type: "start", turn });
-    preroll.forEach(stream);
-    preroll = [];
-    phase = "speaking";
-    quietFrames = 0;
-    voicedFrames = loudFrames;
-    lastVoiceAt = performance.now();
-    setStatus("Hearing you", "speaking");
     return;
   }
-  if (phase !== "speaking" && phase !== "paused") return;
-  if (phase === "speaking") stream(samples);
-  else {
-    held.push(samples);
-    if (held.length > PREROLL_FRAMES) held.shift();
-  }
-  if (level > keepLevel()) {
-    loudFrames += 1;
-    if (phase === "speaking" || loudFrames >= START_FRAMES) {
-      if (phase === "paused") {
-        send({ type: "resume", turn });
-        held.forEach(stream);
-        held = [];
-        pending = null;
-        phase = "speaking";
-        setStatus("Hearing you", "speaking");
-      }
-      quietFrames = 0;
-      voicedFrames += 1;
-      lastVoiceAt = performance.now();
-      return;
-    }
-  } else {
-    loudFrames = 0;
-  }
-  quietFrames += 1;
-  const tooLong = turnFrames >= MAX_TURN_FRAMES;
-  if (phase === "speaking" && (quietFrames * FRAME_MS >= EARLY_MS || tooLong)) {
-    if (voicedFrames < MIN_VOICED_FRAMES) {
-      send({ type: "cancel", turn });
-      return listen();
-    }
-    run += 1;
-    pausedAt = performance.now();
-    unsentBytes = socket?.bufferedAmount ?? 0;
-    held = [];
-    phase = "paused";
-    send({ type: "pause", turn, run });
-  }
-  if (phase === "paused") {
-    if (quietFrames * FRAME_MS >= Number(waitSelect.value) || tooLong) {
-      if (!pending) setStatus("Thinking", "busy");
-      maybePlay(true);
-    }
-  }
+  stream(samples);
+  if (turnFrames >= MAX_TURN_FRAMES) finishTurn();
 }
 
-function startLevel() {
-  return Math.max(floor * 3, 0.01);
-}
-
-function keepLevel() {
-  return Math.max(floor * 2, 0.006);
+function finishTurn() {
+  press = null;
+  if (turnFrames < MIN_TURN_FRAMES) {
+    send({ type: "cancel", turn });
+    heardText.textContent = "Too short, hold a little longer";
+    saidText.textContent = "";
+    return idle();
+  }
+  turnState = "thinking";
+  sentAt = performance.now();
+  unsentBytes = socket?.bufferedAmount ?? 0;
+  send({ type: "send", turn, run: 1 });
+  setStatus("Thinking", "busy");
 }
 
 async function onReply({ header, audio: bytes }) {
-  if (header.turn !== turn || header.run !== run || phase !== "paused") return;
-  const mine = session;
+  if (header.turn !== turn || turnState !== "thinking") return;
+  const mine = turn;
   const receivedAt = performance.now();
-  const decodeStarted = performance.now();
   const buffer = await audio.context.decodeAudioData(bytes);
-  if (mine !== session || header.turn !== turn || header.run !== run || phase !== "paused") return;
-  pending = { header, buffer, receivedAt, decodeMs: performance.now() - decodeStarted };
-  maybePlay();
-}
-
-function maybePlay(waited = false) {
-  const quietEnough = waited || quietFrames * FRAME_MS >= Number(waitSelect.value) || turnFrames >= MAX_TURN_FRAMES;
-  if (phase !== "paused" || !pending || !quietEnough) return;
-  const reply = pending;
-  pending = null;
-  const now = performance.now();
+  if (mine !== turn || turnState !== "thinking") return;
   const timing = {
-    stopToPlayMs: now - lastVoiceAt,
-    stopToReadyMs: reply.receivedAt - lastVoiceAt,
-    pauseToReadyMs: reply.receivedAt - pausedAt,
-    decodeMs: reply.decodeMs ?? 0,
-    replySeconds: reply.buffer?.duration ?? 0,
-    waitMs: Number(waitSelect.value),
+    sendToReadyMs: receivedAt - sentAt,
+    sendToPlayMs: performance.now() - sentAt,
+    decodeMs: performance.now() - receivedAt,
+    replySeconds: buffer.duration,
     unsentBytes,
   };
-  send({ type: "played", turn, run, timing });
-  if (reply.nothing) {
-    heardText.textContent = "Didn't catch anything";
-    saidText.textContent = "";
-    return listen();
-  }
-  heardText.textContent = reply.header.heard;
-  saidText.textContent = reply.header.said;
-  timingText.textContent = `Reply ${(timing.stopToPlayMs / 1000).toFixed(1)} s after you stopped (ready at ${(timing.stopToReadyMs / 1000).toFixed(1)} s)`;
-  phase = "playing";
-  setStatus("Speaking", "speaking");
-  const mine = session;
-  play(reply.buffer).then(() => mine === session && listen());
-}
-
-function play(buffer) {
-  return new Promise((resolve) => {
-    const source = audio.context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(audio.context.destination);
-    source.onended = resolve;
-    source.start();
-  });
+  send({ type: "played", turn, run: 1, timing });
+  heardText.textContent = header.heard;
+  saidText.textContent = header.said;
+  timingText.textContent = `Reply ${(timing.sendToPlayMs / 1000).toFixed(1)} s after you sent`;
+  turnState = "playing";
+  setStatus("Speaking, tap to cut in", "speaking");
+  const source = audio.context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audio.context.destination);
+  source.onended = () => mine === turn && turnState === "playing" && idle();
+  player = source;
+  source.start();
 }

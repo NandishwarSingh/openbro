@@ -50,10 +50,9 @@ export function createApp({ token, speak, hear, think, turnsPerMinute, recording
     if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return new Response("Send JSON with a text field", { status: 415 });
     const heard = await readText(request);
     if (!heard) return new Response("Send JSON with a text field", { status: 400 });
-    const text = conversation.join(heard);
-    const { said, audio } = await conversation.answer(text);
-    conversation.commit(text, said);
-    console.log(JSON.stringify({ at: new Date().toISOString(), heard, text, said }));
+    const { said, audio } = await conversation.answer(heard);
+    conversation.commit(heard, said);
+    console.log(JSON.stringify({ at: new Date().toISOString(), heard, said }));
     return audio;
   }
 

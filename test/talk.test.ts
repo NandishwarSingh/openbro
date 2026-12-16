@@ -76,7 +76,7 @@ function speech(seconds = 1) {
   return new Int16Array(16_000 * seconds).map((_, i) => Math.round(Math.sin(i / 8) * 8000)).buffer;
 }
 
-test("a recorded turn streams in, gets heard after the pause and is logged once played", async () => {
+test("a recorded turn streams in, gets heard and answered when sent, and is logged once played", async () => {
   const lines: string[] = [];
   const log = spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
   const { url, origin, spoken, recordingsHeard } = setup({ heard: [" भाई, कल का टाइम टेबल बता दे।\n"] });
@@ -85,60 +85,37 @@ test("a recorded turn streams in, gets heard after the pause and is logged once 
   phone.send({ type: "start", turn: 1 });
   phone.ws.send(speech(1));
   phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 1 });
+  phone.send({ type: "send", turn: 1, run: 1 });
   const reply = (await phone.next()) as { type: string; header: Message; audio: string };
   expect(reply.type).toBe("reply");
   expect(reply.header).toMatchObject({ turn: 1, run: 1, heard: "भाई, कल का टाइम टेबल बता दे।" });
   expect(reply.audio).toBe("mp3:तूने बोला: भाई, कल का टाइम टेबल बता दे।");
   expect(recordingsHeard).toEqual([44 + 64_000]);
-  phone.send({ type: "played", turn: 1, run: 1, timing: { stopToPlayMs: 1600, stopToReadyMs: 1100.456, sneaky: 3 } });
+  phone.send({ type: "played", turn: 1, run: 1, timing: { sendToPlayMs: 1600, sendToReadyMs: 1100.456, sneaky: 3 } });
   await Bun.sleep(30);
   log.mockRestore();
   const entry = JSON.parse(lines.at(-1)!);
-  expect(entry).toMatchObject({ bytes: 64_000, runs: 1, heard: "भाई, कल का टाइम टेबल बता दे।", phone: { stopToPlayMs: 1600, stopToReadyMs: 1100.46 } });
+  expect(entry).toMatchObject({ bytes: 64_000, runs: 1, heard: "भाई, कल का टाइम टेबल बता दे।", phone: { sendToPlayMs: 1600, sendToReadyMs: 1100.46 } });
   expect(entry.phone.sneaky).toBeUndefined();
   expect(spoken).toEqual(["तूने बोला: भाई, कल का टाइम टेबल बता दे।"]);
 });
 
-test("talking again after the pause throws the early work away before the voice is made", async () => {
-  const log = spyOn(console, "log").mockImplementation(() => {});
-  const { url, origin, spoken } = setup({ heard: ["Rahul ko bol de", "Rahul ko bol de main aa raha hoon"], hearDelay: 100 });
+test("says when nothing was heard, and still logs the turn once played", async () => {
+  const lines: string[] = [];
+  const log = spyOn(console, "log").mockImplementation((line: string) => lines.push(line));
+  const { url, origin, spoken, thoughts } = setup({ heard: ["[संगीत]"] });
   const phone = await connect(url, origin);
   await phone.next();
   phone.send({ type: "start", turn: 1 });
   phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 1 });
-  phone.send({ type: "resume", turn: 1 });
-  phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 2 });
-  const reply = (await phone.next()) as { header: Message };
-  expect(reply.header).toMatchObject({ run: 2, heard: "Rahul ko bol de main aa raha hoon" });
-  expect(await phone.next(300)).toBeUndefined();
-  expect(spoken).toEqual(["तूने बोला: Rahul ko bol de main aa raha hoon"]);
-  log.mockRestore();
-});
-
-test("says when nothing was heard, and joins a cut-off sentence across turns only once it played", async () => {
-  const log = spyOn(console, "log").mockImplementation(() => {});
-  const { url, origin, spoken } = setup({ heard: ["[संगीत]", "DBMS wali", "PDF khol de"] });
-  const phone = await connect(url, origin);
-  await phone.next();
-  phone.send({ type: "start", turn: 1 });
-  phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 1 });
+  phone.send({ type: "send", turn: 1, run: 1 });
   expect(await phone.next()).toEqual({ type: "nothing", turn: 1, run: 1 });
   phone.send({ type: "played", turn: 1, run: 1 });
-  phone.send({ type: "start", turn: 2 });
-  phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 2, run: 1 });
-  expect(((await phone.next()) as { audio: string }).audio).toBe("mp3:हाँ, आगे?");
-  phone.send({ type: "played", turn: 2, run: 1 });
-  phone.send({ type: "start", turn: 3 });
-  phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 3, run: 1 });
-  expect(((await phone.next()) as { header: Message }).header.said).toBe("तूने बोला: DBMS wali PDF khol de");
-  expect(spoken).toEqual(["हाँ, आगे?", "तूने बोला: DBMS wali PDF khol de"]);
+  await Bun.sleep(30);
   log.mockRestore();
+  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ heard: "", said: "" });
+  expect(thoughts).toEqual([]);
+  expect(spoken).toEqual([]);
 });
 
 test("closes on a wrong token or a missing hello, and refuses other sites", async () => {
@@ -165,7 +142,7 @@ test("keeps the audio of a played turn on disk only when asked to", async () => 
   phone.send({ type: "start", turn: 1 });
   const audio = speech(1);
   phone.ws.send(audio);
-  phone.send({ type: "pause", turn: 1, run: 1 });
+  phone.send({ type: "send", turn: 1, run: 1 });
   await phone.next();
   phone.send({ type: "played", turn: 1, run: 1 });
   await Bun.sleep(50);
@@ -185,7 +162,7 @@ test("builds the WAV at the rate the phone said it sends, and refuses odd rates"
     await phone.next();
     phone.send({ type: "start", turn: 1 });
     phone.ws.send(speech(1));
-    phone.send({ type: "pause", turn: 1, run: 1 });
+    phone.send({ type: "send", turn: 1, run: 1 });
     await phone.next();
     phone.ws.close();
   }
@@ -193,23 +170,28 @@ test("builds the WAV at the rate the phone said it sends, and refuses odd rates"
   expect(ratesHeard).toEqual([24_000, 16_000]);
 });
 
-test("talking again while the brain is thinking stops that brain run before any voice is made", async () => {
+test("a new turn or a cancel while the brain is thinking stops that brain run before any voice is made", async () => {
   const log = spyOn(console, "log").mockImplementation(() => {});
-  const { url, origin, spoken, thoughts, stopped } = setup({ heard: ["Rahul ko bol de", "Rahul ko bol de main aa raha hoon"], thinkDelay: 150 });
+  const { url, origin, spoken, thoughts, stopped } = setup({ heard: ["Rahul ko bol de", "galti se bheja", "Rahul ko bol de main aa raha hoon"], thinkDelay: 150 });
   const phone = await connect(url, origin);
   await phone.next();
   phone.send({ type: "start", turn: 1 });
   phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 1 });
+  phone.send({ type: "send", turn: 1, run: 1 });
   await Bun.sleep(50);
-  phone.send({ type: "resume", turn: 1 });
+  phone.send({ type: "start", turn: 2 });
   phone.ws.send(speech(1));
-  phone.send({ type: "pause", turn: 1, run: 2 });
+  phone.send({ type: "send", turn: 2, run: 1 });
+  await Bun.sleep(50);
+  phone.send({ type: "cancel", turn: 2 });
+  phone.send({ type: "start", turn: 3 });
+  phone.ws.send(speech(1));
+  phone.send({ type: "send", turn: 3, run: 1 });
   const reply = (await phone.next()) as { header: Message };
-  expect(reply.header).toMatchObject({ run: 2, said: "तूने बोला: Rahul ko bol de main aa raha hoon" });
-  expect(thoughts).toHaveLength(2);
-  expect(stopped).toHaveLength(1);
-  expect(stopped[0]).toEndWith("Me now: Rahul ko bol de");
+  expect(reply.header).toMatchObject({ turn: 3, said: "तूने बोला: Rahul ko bol de main aa raha hoon" });
+  expect(await phone.next(300)).toBeUndefined();
+  expect(thoughts).toHaveLength(3);
+  expect(stopped.map((prompt) => prompt.split("Me now: ")[1])).toEqual(["Rahul ko bol de", "galti se bheja"]);
   expect(spoken).toEqual(["तूने बोला: Rahul ko bol de main aa raha hoon"]);
   log.mockRestore();
 });

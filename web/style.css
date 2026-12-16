@@ -52,6 +52,22 @@ form[hidden] {
   font-size: 28px;
   border: 1px solid var(--line);
   border-radius: 6px;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+#micoff {
+  align-self: flex-start;
+  background: none;
+  color: var(--muted);
+  border: 0;
+  padding: 4px 0;
+  font-size: 15px;
+  text-decoration: underline;
+}
+
+#micoff[hidden] {
+  display: none;
 }
 
 #dot {
