@@ -8,5 +8,8 @@ export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY
 whisper-server -m models/ggml-large-v3-q5_0.bin --host 127.0.0.1 --port 7701 -l hi -sns \
   --prompt "मम्मी को call लगा, राहुल को WhatsApp कर, DBMS वाली PDF खोल दे, VTOP पे attendance बता।" >/dev/null 2>&1 &
 whisper=$!
-trap 'kill "$whisper" 2>/dev/null' EXIT INT TERM
-bun run src/server.ts
+bun run src/server.ts &
+server=$!
+trap 'kill "$whisper" "$server" 2>/dev/null || true' EXIT
+trap 'exit 0' INT TERM
+wait "$server"

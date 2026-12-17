@@ -10,6 +10,8 @@ Needs Bun, Claude Code (logged in), whisper.cpp (`brew install whisper-cpp`), Ta
 
     bin/start
 
+`bin/install` keeps it running from login, and turns Tailscale back on when it drops. `bin/install remove` undoes that. The log, with what was said, is in `~/Library/Logs/openbro.log`.
+
 The service listens only on the Mac's Tailscale address. My VPS serves it over HTTPS at openbro.nandishwarsingh.com with Caddy, proxying to that address over Tailscale; the phone needs HTTPS for the mic, and the VPS is closer to the Mac than Tailscale's relays. On the iPhone, open that address in Safari, then Share, Add to Home Screen, and paste the token once inside the app.
 
 ## Test

@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)"
+domain="gui/$(id -u)"
+agents="$HOME/Library/LaunchAgents"
+log="$HOME/Library/Logs/openbro.log"
+path="/usr/bin:/bin:/usr/sbin:/sbin"
+for tool in bun claude tailscale whisper-server; do
+  path="$(dirname "$(command -v "$tool")"):$path"
+done
+
+agent() {
+  label="$1" when="$3"
+  command="$(printf %s "$2" | sed 's/&/\&amp;/g; s/</\&lt;/g')"
+  plist="$agents/$label.plist"
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>$command</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$path</string></dict>
+  <key>RunAtLoad</key><true/>
+  $when
+  <key>StandardOutPath</key><string>$log</string>
+  <key>StandardErrorPath</key><string>$log</string>
+</dict>
+</plist>
+PLIST
+  plutil -lint -s "$plist"
+  for attempt in 1 2 3 4 5; do
+    launchctl bootstrap "$domain" "$plist" 2>/dev/null && return
+    sleep 2
+  done
+  echo "could not start $label" >&2
+  exit 1
+}
+
+if [ "${1:-}" = "remove" ]; then
+  for label in com.openbro.service com.openbro.tailnet; do
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    rm -f "$agents/$label.plist"
+  done
+  exit
+fi
+
+umask 077
+touch "$log"
+agent com.openbro.service "exec '$root/bin/start'" "<key>KeepAlive</key><true/>"
+agent com.openbro.tailnet "tailscale status >/dev/null 2>&1 || { echo tailscale was off, starting it; tailscale up; }" "<key>StartInterval</key><integer>60</integer>"
