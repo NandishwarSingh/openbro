@@ -2,29 +2,37 @@ import type { Server } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import type { Think } from "./brain";
+import { createChat, readChatText } from "./chat";
 import { createConversation, type Speak } from "./conversation";
 import type { Hear } from "./hearing";
+import type { Store } from "./store";
 import { createTalk, newTalk } from "./talk";
 
 const MAX_TEXT_LENGTH = 2000;
 const MINUTE = 60_000;
+const PAGE_LIMIT = 100;
+const PING_EVERY = 15_000;
+const SESSION_COOKIE = "openbro_session";
+const CLIENT_ID = /^[\w-]{8,64}$/;
 
 const WEB_DIR = join(import.meta.dir, "..", "web");
-const PAGES: Record<string, { file: string; type: string }> = {
-  "/": { file: "index.html", type: "text/html; charset=utf-8" },
-  "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
-  "/audio.js": { file: "audio.js", type: "text/javascript; charset=utf-8" },
-  "/capture.js": { file: "capture.js", type: "text/javascript; charset=utf-8" },
-  "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
-  "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json" },
-  "/icon-180.png": { file: "icon-180.png", type: "image/png" },
-  "/icon-192.png": { file: "icon-192.png", type: "image/png" },
-  "/icon-512.png": { file: "icon-512.png", type: "image/png" },
+const TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  webmanifest: "application/manifest+json",
+  png: "image/png",
+  woff2: "font/woff2",
 };
+const PAGES: Record<string, string> = Object.fromEntries(
+  ["chat.js", "icons.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
+);
+PAGES["/"] = "index.html";
 
-export function createApp({ token, speak, hear, think, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; turnsPerMinute: number; recordings?: string }) {
+export function createApp({ token, speak, hear, think, store, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; turnsPerMinute: number; recordings?: string }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
+  const chat = createChat({ store, think });
   let windowStart = 0;
   let turnsInWindow = 0;
 
@@ -43,17 +51,111 @@ export function createApp({ token, speak, hear, think, turnsPerMinute, recording
     return turnsInWindow <= turnsPerMinute;
   }
 
+  const signedIn = (request: Request) => store.checkSession(cookie(request, SESSION_COOKIE));
+
   async function answerText(request: Request) {
     const authorization = request.headers.get("authorization") ?? "";
-    if (!authorization.startsWith("Bearer ") || !checkToken(authorization.slice(7))) return new Response("Unauthorized", { status: 401 });
-    if (!withinLimit()) return new Response("Too many requests", { status: 429 });
-    if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return new Response("Send JSON with a text field", { status: 415 });
+    if (!authorization.startsWith("Bearer ") || !checkToken(authorization.slice(7))) return text("Unauthorized", 401);
+    if (!withinLimit()) return text("Too many requests", 429);
+    if (!isJson(request)) return text("Send JSON with a text field", 415);
     const heard = await readText(request);
-    if (!heard) return new Response("Send JSON with a text field", { status: 400 });
+    if (!heard) return text("Send JSON with a text field", 400);
     const { said, audio } = await conversation.answer(heard);
     conversation.commit(heard, said);
     console.log(JSON.stringify({ at: new Date().toISOString(), heard, said }));
     return audio;
+  }
+
+  async function signIn(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many requests", 429);
+    if (!isJson(request)) return text("Send JSON with a token field", 415);
+    const body = await request.json().catch(() => null);
+    if (!checkToken(body?.token)) return text("Unauthorized", 401);
+    const { secret, maxAge } = store.newSession();
+    return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(request, secret, maxAge) } });
+  }
+
+  function signOut(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    store.endSession(cookie(request, SESSION_COOKIE));
+    return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(request, "", 0) } });
+  }
+
+  function listMessages(request: Request) {
+    const params = new URL(request.url).searchParams;
+    const before = Number(params.get("before") ?? 0);
+    const limit = Math.min(Math.max(Number(params.get("limit") ?? 50) || 50, 1), PAGE_LIMIT);
+    return json({ messages: chat.page(limit, Number.isInteger(before) && before > 0 ? before : undefined) });
+  }
+
+  async function sendMessage(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many messages, wait a minute", 429);
+    if (!isJson(request)) return text("Send JSON with clientId and text", 415);
+    const body = await request.json().catch(() => null);
+    const messageText = readChatText(body?.text);
+    if (!messageText || typeof body?.clientId !== "string" || !CLIENT_ID.test(body.clientId)) return text("Send JSON with clientId and text", 400);
+    const { message, created } = chat.send({ clientId: body.clientId, text: messageText, source: body.source === "laptop" ? "laptop" : "phone" });
+    return json({ message }, created ? 201 : 200);
+  }
+
+  function retryMessage(request: Request, id: number) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many messages, wait a minute", 429);
+    const message = chat.retry(id);
+    return message ? json({ message }) : text("Nothing to retry", 404);
+  }
+
+  function events(request: Request) {
+    const encoder = new TextEncoder();
+    let stop = () => {};
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const write = (chunk: string) => {
+          try {
+            controller.enqueue(encoder.encode(chunk));
+          } catch {
+            stop();
+          }
+        };
+        const unsubscribe = chat.subscribe((message) => write(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
+        const ping = setInterval(() => write(": ping\n\n"), PING_EVERY);
+        stop = () => {
+          clearInterval(ping);
+          unsubscribe();
+        };
+        request.signal.addEventListener("abort", () => {
+          stop();
+          try {
+            controller.close();
+          } catch {}
+        });
+        write("retry: 2000\n\n");
+      },
+      cancel: () => stop(),
+    });
+    return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
+  }
+
+  function api(request: Request, pathname: string) {
+    const { method } = request;
+    if (pathname === "/api/session") {
+      if (method === "GET") return json({ signedIn: signedIn(request) });
+      if (method === "POST") return signIn(request);
+      if (method === "DELETE") return signOut(request);
+      return text("Method not allowed", 405);
+    }
+    if (!signedIn(request)) return text("Unauthorized", 401);
+    if (pathname === "/api/messages") {
+      if (method === "GET") return listMessages(request);
+      if (method === "POST") return sendMessage(request);
+      return text("Method not allowed", 405);
+    }
+    const retry = pathname.match(/^\/api\/messages\/(\d+)\/retry$/);
+    if (retry) return method === "POST" ? retryMessage(request, Number(retry[1])) : text("Method not allowed", 405);
+    if (pathname === "/api/events") return method === "GET" ? events(request) : text("Method not allowed", 405);
+    return text("Not found", 404);
   }
 
   function fetch(request: Request, server?: Server) {
@@ -62,28 +164,60 @@ export function createApp({ token, speak, hear, think, turnsPerMinute, recording
     const page = PAGES[pathname];
     if (page) {
       if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
-      return new Response(Bun.file(join(WEB_DIR, page.file)), { headers: { "content-type": page.type, ...pageHeaders(host) } });
+      const type = TYPES[page.split(".").pop()!];
+      const cache = page.startsWith("fonts/") ? "public, max-age=31536000, immutable" : "no-cache";
+      return new Response(Bun.file(join(WEB_DIR, page)), { headers: { "content-type": type, ...pageHeaders(host), "cache-control": cache } });
     }
+    if (pathname.startsWith("/api/")) return api(request, pathname);
     if (pathname === "/talk") {
-      const origin = request.headers.get("origin");
-      if (!origin || !URL.canParse(origin) || new URL(origin).host !== host) return new Response("Forbidden", { status: 403 });
+      if (!sameOrigin(request)) return text("Forbidden", 403);
       if (server?.upgrade(request, { data: newTalk() })) return undefined;
-      return new Response("Expected a WebSocket", { status: 426 });
+      return text("Expected a WebSocket", 426);
     }
-    if (pathname !== "/turn") return new Response("Not found", { status: 404 });
+    if (pathname !== "/turn") return text("Not found", 404);
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
     return answerText(request);
   }
 
+  chat.resume();
   const websocket = createTalk({ checkToken, withinLimit, hear, conversation, recordings });
-  return { fetch, websocket };
+  return { fetch, websocket, chat };
+}
+
+function text(body: string, status: number) {
+  return new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+}
+
+function isJson(request: Request) {
+  return (request.headers.get("content-type") ?? "").startsWith("application/json");
+}
+
+function sameOrigin(request: Request) {
+  const origin = request.headers.get("origin");
+  return Boolean(origin && URL.canParse(origin) && new URL(origin).host === request.headers.get("host"));
+}
+
+function cookie(request: Request, name: string) {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return "";
+}
+
+function sessionCookie(request: Request, secret: string, maxAge: number) {
+  const secure = request.headers.get("x-forwarded-proto") === "https" || new URL(request.url).protocol === "https:";
+  return `${SESSION_COOKIE}=${secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 }
 
 function pageHeaders(host: string) {
   const socket = /^[\w.-]+(:\d+)?$/.test(host) ? ` wss://${host} ws://${host}` : "";
   return {
-    "cache-control": "no-cache",
-    "content-security-policy": `default-src 'self'; connect-src 'self'${socket}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+    "content-security-policy": `default-src 'self'; connect-src 'self'${socket}; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   };
@@ -91,6 +225,6 @@ function pageHeaders(host: string) {
 
 async function readText(request: Request) {
   const body = await request.json().catch(() => null);
-  const text = typeof body?.text === "string" ? body.text.trim() : "";
-  return text.length > 0 && text.length <= MAX_TEXT_LENGTH ? text : null;
+  const value = typeof body?.text === "string" ? body.text.trim() : "";
+  return value.length > 0 && value.length <= MAX_TEXT_LENGTH ? value : null;
 }

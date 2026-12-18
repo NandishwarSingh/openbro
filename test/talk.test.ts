@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app";
+import { openStore } from "../src/store";
 import { splitReply } from "../web/audio.js";
 
 const token = "a".repeat(64);
@@ -22,6 +23,7 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, thinkDelay =
   const stopped: string[] = [];
   const app = createApp({
     token,
+    store: openStore(":memory:"),
     turnsPerMinute: 60,
     recordings,
     speak: async (text) => {

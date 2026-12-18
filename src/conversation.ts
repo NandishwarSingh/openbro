@@ -14,7 +14,7 @@ export function createConversation({ speak, think }: { speak: Speak; think: Thin
     const recent = history.filter((turn) => now.getTime() - turn.at < HISTORY_TTL);
     const earlier = recent.map((turn) => `Me: ${turn.me}\nYou: ${turn.you}`).join("\n");
     const time = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" });
-    return `It is ${time} in India.\n${earlier ? `\nEarlier in this conversation:\n${earlier}\n` : ""}\nMe now: ${heard}`;
+    return `It is ${time} in India.\n${earlier ? `\nEarlier in this conversation:\n${earlier}\n` : ""}\nThis was said out loud; your reply will be spoken.\nMe now: ${heard}`;
   }
 
   return {

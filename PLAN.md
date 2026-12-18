@@ -37,7 +37,7 @@ Rules for this file:
 
 | Phase | State |
 |---|---|
-| A | Not started. Carried over and working: the service, the VPS route, Scribe, the Claude brain, the voice, auto-start at login |
+| A | In progress: A1 done (the phone app is now a chat with typed messages, live on the VPS); A2 voice notes next |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -48,8 +48,8 @@ Rules for this file:
 
 | Step | What | Done when | Est. | Status | Area | Owner |
 |---|---|---|---|---|---|---|
-| A1 | Chat screen with typed messages, history saved on the Mac | In Chrome at phone size, typed messages get answers in chat bubbles, and 50 messages survive a page reload and a restart of the service | 1 day | todo | web, mac | |
-| A2 | Voice notes: hold the mic to record, let go to send, slide left to cancel | 10 of my saved clips played into Chrome as voice notes are heard by Scribe and answered, the text under each matches what Scribe heard, and a cancelled note never reaches the Mac | 1 day | todo | web, mac | |
+| A1 | Chat screen with typed messages, history saved on the Mac | In Chrome at phone size, typed messages get answers in chat bubbles, and 50 messages survive a page reload and a restart of the service | 1 day | done 2026-12-18: in headless Chrome at 390x844, 25 messages typed into the composer got 25 answers from the real brain in 87 s; 50 bubbles before and after a reload, and 50 again after the service was killed and restarted on the same database, with no console errors or failed requests; 39 tests pass. Live through the VPS, signing in sets a Secure, HttpOnly, SameSite=Strict cookie and the event stream comes through Caddy unbuffered. The test also caught the brain naming the wrong "first question" when older messages were cut off, fixed by sending it 40 messages and saying when older ones are hidden | web, mac | |
+| A2 | Voice notes: hold the mic to record, let go to send, slide left to cancel | 10 of my saved clips played into Chrome as voice notes are heard by Scribe and answered, the text under each matches what Scribe heard, and a cancelled note never reaches the Mac | 1 day | doing | web, mac | |
 | A3 | Replies match what I sent, quote my message, and show heard, working and done marks | 10 voice notes and 10 typed messages each get the right kind of reply (voice note with text, or text) quoting the message, and the marks go heard, working, done in that order | 1 day | todo | web, mac, voice | |
 | A4 | Photos, videos, PDFs and other files both ways | 10 photos (HEIC among them), 5 PDFs and 5 videos sent in the chat get at least 18 of 20 questions about them right, and a file the Mac sends back opens in the chat | 1.5 days | todo | web, mac | |
 | A5 | Push notification for every reply | With the app's page closed, a subscribed browser gets 20 of 20 reply notifications, and tapping one opens the chat at that reply | 0.5 day | todo | web, mac | |

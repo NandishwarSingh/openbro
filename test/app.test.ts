@@ -1,5 +1,6 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createApp } from "../src/app";
+import { openStore } from "../src/store";
 
 const token = "a".repeat(64);
 
@@ -10,6 +11,7 @@ function setup(turnsPerMinute = 30, brain: (prompt: string) => Promise<string> =
   const prompts: string[] = [];
   const app = createApp({
     token,
+    store: openStore(":memory:"),
     turnsPerMinute,
     speak: async (text) => {
       spoken.push(text);
@@ -70,7 +72,7 @@ test("serves the installable app without a token and nothing else", async () => 
   const manifest = await (await handle(new Request("http://openbro/manifest.webmanifest"))).json();
   expect(manifest.display).toBe("standalone");
   for (const icon of manifest.icons) expect((await handle(new Request(`http://openbro${icon.src}`))).status).toBe(200);
-  for (const path of ["/app.js", "/audio.js", "/capture.js", "/style.css", "/icon-180.png"]) {
+  for (const path of ["/chat.js", "/icons.js", "/audio.js", "/capture.js", "/style.css", "/icon-180.png", "/fonts/atkinson-400.woff2"]) {
     expect((await handle(new Request(`http://openbro${path}`))).status).toBe(200);
   }
   const odd = await handle(new Request("http://openbro/", { headers: { host: "evil.example\"; script-src *" } }));
@@ -96,7 +98,7 @@ test("gives the brain the time and the last turns of the conversation", async ()
   expect(prompts[0]).toStartWith("It is Wednesday, 16 December 2026");
   expect(prompts[0]).toContain("3:00");
   expect(prompts[0]).not.toContain("Earlier in this conversation");
-  expect(prompts[1]).toContain("Earlier in this conversation:\nMe: kal ka timetable batao\nYou: तूने बोला: kal ka timetable batao\n\nMe now: aur parso ka?");
+  expect(prompts[1]).toContain("Earlier in this conversation:\nMe: kal ka timetable batao\nYou: तूने बोला: kal ka timetable batao\n\nThis was said out loud; your reply will be spoken.\nMe now: aur parso ka?");
 });
 
 test("forgets turns older than 15 minutes and keeps at most 8", async () => {
