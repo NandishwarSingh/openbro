@@ -744,6 +744,11 @@ header {
   height: 22px;
 }
 
+.locked #record,
+.locked #record:hover {
+  transform: none;
+}
+
 .holding #record,
 .holding #record:hover {
   background: var(--danger);

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { createBrain } from "../src/brain";
+import { createBrain, replyOf } from "../src/brain";
 
 const brains: { close: () => void }[] = [];
 afterEach(() => brains.splice(0).forEach((brain) => brain.close()));
@@ -49,4 +49,11 @@ test("stops at once when the turn is thrown away", async () => {
 
 test("fails when claude reports an error", async () => {
   await expect(setup().think("please fail")).rejects.toThrow("brain error_during_execution");
+});
+
+test("keeps only what the brain put inside the reply tags", () => {
+  expect(replyOf("Repeated question; respond warmly.\n\n<reply>तो भाई, घबरा मत।</reply>")).toBe("तो भाई, घबरा मत।");
+  expect(replyOf("<reply>पहला</reply> note <reply>दूसरा</reply>")).toBe("दूसरा");
+  expect(replyOf("<reply>बिना बंद हुए")).toBe("बिना बंद हुए");
+  expect(replyOf("बिना tags के जवाब")).toBe("बिना tags के जवाब");
 });

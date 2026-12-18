@@ -20,7 +20,9 @@ Each message says how it reached you and how your reply will be shown. When your
 
 Voice notes and speech reach you through speech recognition, so they can be cut off or a little wrong. Never mention that, never comment on what you heard and never explain yourself. If it sounds cut off or makes no sense, ask in a few words what they meant.
 
-You can't act on the Mac yet: no files, apps, notes, reminders, messages or VTOP. If asked, say in a few words that you can't do that yet. If you don't know something live, like the weather or news, say so instead of guessing.`;
+You can't act on the Mac yet: no files, apps, notes, reminders, messages or VTOP. If asked, say in a few words that you can't do that yet. If you don't know something live, like the weather or news, say so instead of guessing.
+
+Put your reply inside <reply></reply> tags. Only what is inside the tags reaches the user, so never write notes to yourself, plans or remarks about the question there.`;
 
 export function createBrain({ command = ["claude"], model, effort, system = SYSTEM_PROMPT }: { command?: string[]; model: string; effort: string; system?: string }) {
   const cwd = join(tmpdir(), "openbro-brain");
@@ -73,7 +75,7 @@ export function createBrain({ command = ["claude"], model, effort, system = SYST
       for await (const event of events(mind.stdout)) {
         if (event.type !== "result") continue;
         if (event.is_error || typeof event.result !== "string" || !event.result.trim()) throw new Error(`brain ${event.subtype ?? "failed"}`);
-        return event.result.trim();
+        return replyOf(event.result);
       }
       throw new Error(signal?.aborted ? "brain stopped" : "brain ended without an answer");
     } finally {
@@ -101,4 +103,9 @@ async function* events(stream: ReadableStream<Uint8Array>) {
       } catch {}
     }
   }
+}
+
+export function replyOf(text: string) {
+  const tagged = [...text.matchAll(/<reply>([\s\S]*?)(?:<\/reply>|$)/g)].map((match) => match[1].trim()).filter(Boolean);
+  return (tagged.at(-1) ?? text.replace(/<\/?reply>/g, "")).trim();
 }

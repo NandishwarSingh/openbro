@@ -48,6 +48,7 @@ const presenceText = $("presence-text");
 const notifyButton = $("notify");
 
 const touch = matchMedia("(pointer: coarse)").matches;
+const laptop = matchMedia("(pointer: fine)").matches && !/iPhone|iPad|iPod|Android/.test(navigator.userAgent);
 const stored = new Map();
 const pending = new Map();
 const elements = new Map();
@@ -63,6 +64,8 @@ let staged = [];
 let presenceTimer = 0;
 let openTarget = Number(new URLSearchParams(location.search).get("m")) || 0;
 let lastHeard = Date.now();
+const speakBack = new Set();
+const played = new Set();
 let recheckTimer = 0;
 
 sendButton.append(icon("send"));
@@ -173,7 +176,11 @@ app.addEventListener("drop", (event) => {
 });
 viewerClose.addEventListener("click", closeViewer);
 viewer.addEventListener("click", (event) => event.target === viewer && closeViewer());
-document.addEventListener("keydown", (event) => event.key === "Escape" && !viewer.hidden && closeViewer());
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (!viewer.hidden) closeViewer();
+  else if (hold?.locked) cancelHold();
+});
 
 input.addEventListener("input", resizeInput);
 input.addEventListener("keydown", (event) => {
@@ -494,6 +501,7 @@ function voiceForm(local) {
   const form = new FormData();
   form.append("clientId", local.clientId);
   form.append("peaks", local.file.peaks.join(","));
+  form.append("source", laptop ? "laptop" : "phone");
   form.append("audio", local.wav, "voice-note.wav");
   return form;
 }
@@ -506,8 +514,14 @@ async function retry(id) {
 }
 
 function startHold(event) {
-  if (event.button > 0 || hold) return;
+  if (event.button > 0) return;
+  if (hold?.locked) {
+    event.preventDefault();
+    return finishLocked();
+  }
+  if (hold) return;
   event.preventDefault();
+  stopSpeaking();
   recordButton.setPointerCapture(event.pointerId);
   hold = { pointerId: event.pointerId, x: event.clientX, at: performance.now(), recorder: null, cancelled: false, released: false };
   const mine = hold;
@@ -526,7 +540,7 @@ function startHold(event) {
     },
   })
     .then((recorder) => {
-      if (hold !== mine || mine.released) {
+      if (hold !== mine || (mine.released && !mine.locked)) {
         recorder.cancel();
         if (mine.released && !mine.cancelled && mine.heldMs >= HOLD_MS) showHint("Mic is ready. Hold to record, let go to send");
         return;
@@ -559,6 +573,12 @@ function finishHold(cancelled) {
   const held = performance.now() - mine.at;
   mine.heldMs = held;
   if (cancelled || mine.cancelled) return cancelHold();
+  if (held < HOLD_MS && laptop) {
+    mine.locked = true;
+    composer.classList.add("locked");
+    recCancel.replaceChildren(icon("close"), "Esc to cancel, click the mic to send");
+    return;
+  }
   if (!mine.recorder) {
     resetHold();
     if (held < HOLD_MS) showHint("Hold to record, let go to send");
@@ -567,6 +587,18 @@ function finishHold(cancelled) {
   const result = mine.recorder.stop();
   resetHold();
   if (held < HOLD_MS || result.seconds < MIN_SECONDS) return showHint("Too short. Hold to record, let go to send");
+  sendVoice(result);
+}
+
+function finishLocked() {
+  const mine = hold;
+  if (!mine?.recorder) {
+    cancelHold();
+    return showHint("The mic didn't start in time, click again");
+  }
+  const result = mine.recorder.stop();
+  resetHold();
+  if (result.seconds < MIN_SECONDS) return showHint("Too short. Click the mic, talk, then click it again");
   sendVoice(result);
 }
 
@@ -579,7 +611,8 @@ function cancelHold() {
 
 function resetHold() {
   hold = null;
-  composer.classList.remove("holding");
+  composer.classList.remove("holding", "locked");
+  recCancel.replaceChildren(icon("left"), "Slide left to cancel");
   recordingRow.hidden = true;
   input.hidden = false;
   recCancel.style.transform = "";
@@ -605,8 +638,25 @@ async function sendVoice(result) {
     file: { kind: "voice", duration: Math.round(result.seconds * 100) / 100, peaks: result.peaks, url: URL.createObjectURL(result.wav) },
   };
   pending.set(local.clientId, local);
+  if (laptop) speakBack.add(local.clientId);
   render({ stick: true });
   await post(local);
+}
+
+function stopSpeaking() {
+  if (playing && !player.paused) setPlaying(null);
+}
+
+function speakReplies() {
+  for (const message of stored.values()) {
+    if (message.author !== "bro" || message.kind !== "voice" || !message.file || played.has(message.id)) continue;
+    const asked = stored.get(message.replyTo);
+    if (!asked?.clientId || !speakBack.has(asked.clientId)) continue;
+    played.add(message.id);
+    speakBack.delete(asked.clientId);
+    const box = [...list.querySelectorAll(".player")].find((element) => element.dataset.url === message.file.url);
+    if (box && !hold) togglePlay(box, message.file);
+  }
 }
 
 function guessKind(file) {
@@ -750,6 +800,7 @@ function render({ stick = false } = {}) {
   for (const key of elements.keys()) if (!keys.has(key)) elements.delete(key);
   list.replaceChildren(...nodes);
   if (playing) paintPlayer();
+  if (speakBack.size) speakReplies();
   const recent = [...stored.values()].sort((a, b) => a.id - b.id).slice(-PAGE);
   try {
     localStorage.setItem(RECENT, JSON.stringify(recent));

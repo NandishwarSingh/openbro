@@ -26,7 +26,8 @@ The headphone version worked, but only with the phone unlocked and the app open.
 
 ## 3. Laptop: voice with a wake word
 
-- The same web app, added to the Dock, so it's one history.
+- The same web app at the same address, added to the Dock, so it's one history. Passkeys sync through iCloud Keychain, so the Mac signs in with Touch ID using the passkey made on the phone.
+- Click the mic to start talking, click again to send. The reply comes back as a voice note and plays by itself on the laptop (not on the phone). Holding the mic works too.
 - While it's open it listens for the wake word. The audio stays on the Mac until it hears it; nothing goes to ElevenLabs before that. The orange mic dot stays on.
 - After the wake word it records until I stop talking (quiet detection works at a desk, unlike in class), with a 30 s cap. Clicking the window starts or ends a turn too.
 - It answers out loud and the turn shows up in the chat.
@@ -61,7 +62,7 @@ Out for good: AI talking on calls for me.
 
 ```
 iPhone web app --HTTPS--> VPS (Caddy) --Tailscale--> Mac: Bun service
-Laptop web app (Dock) --localhost-------------------> same service
+Laptop web app (Dock) --HTTPS--> same address, same path
 
 Bun service: chat history (SQLite), hearing (ElevenLabs Scribe v2, whisper.cpp large-v3 as backup),
 brain (claude -p, warm), voice (ElevenLabs Flash v2.5), Web Push, passkey login
