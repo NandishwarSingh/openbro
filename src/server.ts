@@ -37,7 +37,7 @@ const app = createApp({
 const server = Bun.serve({
   hostname: required("OPENBRO_HOST"),
   port: Number(process.env.OPENBRO_PORT ?? 7700),
-  maxRequestBodySize: 16 * 1024 * 1024,
+  maxRequestBodySize: 160 * 1024 * 1024,
   idleTimeout: 60,
   fetch: app.fetch,
   websocket: app.websocket,

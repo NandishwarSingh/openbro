@@ -7,6 +7,8 @@ const NEAR_BOTTOM = 80;
 const HOLD_MS = 300;
 const MIN_SECONDS = 0.5;
 const CANCEL_DISTANCE = 110;
+const MAX_FILE_BYTES = 150 * 1024 * 1024;
+const ATTACHMENT_KINDS = new Set(["image", "video", "pdf", "document", "plain", "file"]);
 const LINK = /\bhttps?:\/\/[^\s<]+[^\s<.,:;"')\]!?]/g;
 const EMOJI = /(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])(?:[\u{FE0F}\u{1F3FB}-\u{1F3FF}]|\u{200D}\p{Extended_Pictographic})*/gu;
 
@@ -28,6 +30,13 @@ const recordingRow = $("recording");
 const recTime = $("rec-time");
 const recCancel = $("rec-cancel");
 const hint = $("hint");
+const attachButton = $("attach");
+const picker = $("picker");
+const tray = $("tray");
+const viewer = $("viewer");
+const viewerImage = $("viewer-image");
+const viewerOriginal = $("viewer-original");
+const viewerClose = $("viewer-close");
 const presence = $("presence");
 const presenceText = $("presence-text");
 
@@ -43,10 +52,13 @@ let hold = null;
 let hintTimer = 0;
 const player = new Audio();
 let playing = null;
+let staged = [];
 
 sendButton.append(icon("send"));
 recordButton.append(icon("mic"));
 recCancel.append(icon("left"), "Slide left to cancel");
+attachButton.append(icon("attach"));
+viewerClose.append(icon("close"));
 jump.append(icon("down"));
 fitToViewport();
 start();
@@ -64,12 +76,41 @@ signin.addEventListener("submit", async (event) => {
 composer.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = input.value.trim();
-  if (!text) return;
+  if (!text && staged.length === 0) return;
   input.value = "";
+  if (staged.length) sendStaged(text);
+  else send(text);
   resizeInput();
-  send(text);
   input.focus();
 });
+
+attachButton.addEventListener("click", () => picker.click());
+picker.addEventListener("change", () => {
+  stage(picker.files);
+  picker.value = "";
+});
+input.addEventListener("paste", (event) => {
+  if (!event.clipboardData?.files.length) return;
+  event.preventDefault();
+  stage(event.clipboardData.files);
+});
+app.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  app.classList.add("dropping");
+});
+app.addEventListener("dragleave", (event) => {
+  if (event.target === app || !app.contains(event.relatedTarget)) app.classList.remove("dropping");
+});
+app.addEventListener("drop", (event) => {
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  app.classList.remove("dropping");
+  stage(event.dataTransfer.files);
+});
+viewerClose.addEventListener("click", closeViewer);
+viewer.addEventListener("click", (event) => event.target === viewer && closeViewer());
+document.addEventListener("keydown", (event) => event.key === "Escape" && !viewer.hidden && closeViewer());
 
 input.addEventListener("input", resizeInput);
 input.addEventListener("keydown", (event) => {
@@ -201,6 +242,17 @@ async function send(text) {
 async function post(local) {
   local.status = "sending";
   render();
+  if (ATTACHMENT_KINDS.has(local.kind) && local.upload) {
+    const result = await uploadFile(local);
+    if (result?.status === 401) return showSignin();
+    if (result && (result.status === 200 || result.status === 201)) remember(JSON.parse(result.body).message);
+    else {
+      if (result?.status === 413) showHint(`${local.upload.file.name} is too big, the limit is 150 MB`);
+      if (pending.has(local.clientId)) local.status = "unsent";
+    }
+    render();
+    return;
+  }
   try {
     const response = local.kind === "voice" ? await fetch("/api/voice", { method: "POST", body: voiceForm(local) }) : await fetch("/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: local.clientId, text: local.body }) });
     if (response.status === 401) return showSignin();
@@ -332,6 +384,102 @@ async function sendVoice(result) {
   await post(local);
 }
 
+function guessKind(file) {
+  if (file.type.startsWith("image/") || /\.hei[cf]$/i.test(file.name)) return "image";
+  if (file.type.startsWith("video/")) return "video";
+  if (file.type === "application/pdf") return "pdf";
+  return "file";
+}
+
+function stage(files) {
+  for (const file of files) {
+    if (file.size > MAX_FILE_BYTES) {
+      showHint(`${file.name} is over 150 MB`);
+      continue;
+    }
+    const kind = guessKind(file);
+    staged.push({ file, kind, url: kind === "image" || kind === "video" ? URL.createObjectURL(file) : null });
+  }
+  renderTray();
+  resizeInput();
+  input.focus();
+}
+
+function renderTray() {
+  tray.hidden = staged.length === 0;
+  tray.replaceChildren(
+    ...staged.map((entry, index) => {
+      const li = document.createElement("li");
+      li.className = "staged";
+      if (entry.kind === "image") {
+        const img = new Image();
+        img.src = entry.url;
+        img.alt = "";
+        img.onerror = () => img.replaceWith(icon("file"));
+        li.append(img);
+      } else {
+        li.append(icon(entry.kind === "video" ? "playbig" : entry.kind === "pdf" ? "pdf" : "file"));
+      }
+      const name = document.createElement("span");
+      name.className = "staged-name";
+      name.textContent = entry.file.name;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.setAttribute("aria-label", `Remove ${entry.file.name}`);
+      remove.append(icon("close"));
+      remove.addEventListener("click", () => {
+        staged.splice(index, 1);
+        renderTray();
+        resizeInput();
+      });
+      li.append(name, remove);
+      return li;
+    }),
+  );
+}
+
+function sendStaged(caption) {
+  const entries = staged;
+  staged = [];
+  renderTray();
+  entries.forEach((entry, index) => {
+    const local = {
+      clientId: crypto.randomUUID(),
+      author: "me",
+      kind: entry.kind,
+      body: index === 0 ? caption : "",
+      status: "sending",
+      createdAt: Date.now() + index,
+      upload: { file: entry.file, progress: 0 },
+      file: { kind: entry.kind, name: entry.file.name, size: entry.file.size, url: entry.url, previewUrl: entry.kind === "image" ? entry.url : null },
+    };
+    pending.set(local.clientId, local);
+    render({ stick: true });
+    post(local);
+  });
+}
+
+function uploadFile(local) {
+  return new Promise((resolve) => {
+    const form = new FormData();
+    form.append("clientId", local.clientId);
+    form.append("caption", local.body);
+    form.append("file", local.upload.file, local.upload.file.name);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/files");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) return;
+      local.upload.progress = event.loaded / event.total;
+      const bar = elements.get(`c${local.clientId}`)?.querySelector(".progress span");
+      if (bar) bar.style.width = `${Math.round(local.upload.progress * 100)}%`;
+    });
+    xhr.addEventListener("load", () => resolve({ status: xhr.status, body: xhr.responseText }));
+    xhr.addEventListener("error", () => resolve(null));
+    xhr.addEventListener("abort", () => resolve(null));
+    xhr.send(form);
+  });
+}
+
 function items() {
   const ordered = [...stored.values()].sort((a, b) => a.id - b.id);
   const out = [];
@@ -393,6 +541,11 @@ function messageElement(item) {
   const voice = item.kind === "voice" && item.file;
   if (voice) bubble.classList.add("voice");
   if (item.author === "bro" && item.replyTo) bubble.append(quoteElement(item.replyTo));
+  const attached = ATTACHMENT_KINDS.has(item.kind) && item.file;
+  if (attached) {
+    bubble.classList.add("attachment", `kind-${item.kind}`);
+    bubble.append(attachmentElement(item));
+  }
   const body = document.createElement("p");
   body.className = "body";
   if (voice) {
@@ -401,6 +554,9 @@ function messageElement(item) {
     if (item.body) body.append(...linkify(item.body));
     else if (item.status === "done") body.append(Object.assign(document.createElement("span"), { className: "nothing", textContent: "Nothing heard" }));
     else if (item.status !== "failed" && item.status !== "unsent") body.append(Object.assign(document.createElement("span"), { className: "listening", textContent: "Listening" }));
+  } else if (attached) {
+    if (item.body) body.append(...linkify(item.body));
+    else body.classList.add("empty-caption");
   } else {
     body.append(...linkify(item.author === "bro" ? item.body.replace(EMOJI, "") : item.body));
   }
@@ -425,6 +581,117 @@ function messageElement(item) {
     li.append(button);
   }
   return li;
+}
+
+function attachmentElement(item) {
+  const file = item.file;
+  const wrap = document.createElement("div");
+  wrap.className = "attached";
+  if (item.kind === "image" || item.kind === "video" || (item.kind === "pdf" && file.previewUrl)) {
+    const media = document.createElement("button");
+    media.type = "button";
+    media.className = "media";
+    const img = new Image();
+    img.alt = file.name || (item.kind === "video" ? "Video" : "Photo");
+    img.decoding = "async";
+    if (file.width && file.height) {
+      img.width = file.width;
+      img.height = file.height;
+    }
+    if (item.kind === "video" && !file.previewUrl && file.url) {
+      const still = document.createElement("video");
+      still.src = file.url;
+      still.muted = true;
+      still.playsInline = true;
+      still.preload = "metadata";
+      media.append(still);
+    } else if (file.previewUrl) {
+      img.src = file.previewUrl;
+      img.onerror = () => img.replaceWith(icon(item.kind === "pdf" ? "pdf" : "file"));
+      media.append(img);
+    }
+    if (item.kind === "video") {
+      const play = document.createElement("span");
+      play.className = "media-play";
+      play.append(icon("playbig"));
+      media.append(play);
+      if (file.duration) media.append(Object.assign(document.createElement("span"), { className: "media-length", textContent: duration(file.duration) }));
+    }
+    media.addEventListener("click", () => {
+      if (item.local) return;
+      if (item.kind === "image") openViewer(file.previewUrl ?? file.url, file.url);
+      else if (item.kind === "video") playVideo(media, file);
+      else window.open(file.url, "_blank", "noopener");
+    });
+    wrap.append(media);
+  }
+  if (item.kind !== "image" && item.kind !== "video") wrap.append(fileRow(item));
+  if (item.upload && item.status === "sending") {
+    const progress = document.createElement("div");
+    progress.className = "progress";
+    const bar = document.createElement("span");
+    bar.style.width = `${Math.round(item.upload.progress * 100)}%`;
+    progress.append(bar);
+    wrap.append(progress);
+  }
+  return wrap;
+}
+
+function fileRow(item) {
+  const file = item.file;
+  const row = document.createElement(item.local ? "div" : "a");
+  row.className = "file-row";
+  if (!item.local) {
+    row.href = file.url;
+    row.target = "_blank";
+    row.rel = "noopener";
+  }
+  const kindIcon = item.kind === "pdf" ? "pdf" : item.kind === "plain" ? "textfile" : item.kind === "document" ? "doc" : "file";
+  const name = document.createElement("span");
+  name.className = "file-name";
+  name.textContent = file.name || "File";
+  const info = document.createElement("span");
+  info.className = "file-info";
+  info.textContent = [item.kind === "pdf" ? "PDF" : (file.name?.split(".").pop() ?? "").toUpperCase(), bytes(file.size)].filter(Boolean).join(" · ");
+  const text = document.createElement("span");
+  text.className = "file-text";
+  text.append(name, info);
+  row.append(icon(kindIcon), text);
+  if (!item.local) row.append(icon("open"));
+  return row;
+}
+
+function playVideo(media, file) {
+  const video = document.createElement("video");
+  video.src = file.url;
+  video.controls = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  if (file.width && file.height) {
+    video.width = file.width;
+    video.height = file.height;
+  }
+  media.replaceWith(video);
+  if (playing) setPlaying(null);
+}
+
+function openViewer(src, original) {
+  viewerImage.src = src;
+  viewerOriginal.href = original;
+  viewer.hidden = false;
+  viewerClose.focus();
+}
+
+function closeViewer() {
+  viewer.hidden = true;
+  viewerImage.removeAttribute("src");
+}
+
+function bytes(size) {
+  if (!size && size !== 0) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / 1024 / 1024).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
 function voicePlayer(item) {
@@ -560,6 +827,10 @@ function quoteElement(replyTo) {
   what.className = "quote-text";
   if (!quoted) what.textContent = "An earlier message";
   else if (quoted.kind === "voice") what.append(icon("mic"), `${duration(quoted.file?.duration ?? 0)}${quoted.body ? `  ${quoted.body}` : ""}`);
+  else if (ATTACHMENT_KINDS.has(quoted.kind)) {
+    const label = { image: "Photo", video: "Video", pdf: quoted.file?.name ?? "PDF" }[quoted.kind] ?? quoted.file?.name ?? "File";
+    what.append(icon(quoted.kind === "video" ? "playbig" : quoted.kind === "pdf" ? "pdf" : quoted.kind === "image" ? "file" : "file"), `${label}${quoted.body ? `  ${quoted.body}` : ""}`);
+  }
   else what.textContent = quoted.body;
   button.append(who, what);
   button.addEventListener("click", () => {
@@ -617,7 +888,7 @@ function nearBottom() {
 function resizeInput() {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight + 2, 148)}px`;
-  const empty = input.value.trim().length === 0;
+  const empty = input.value.trim().length === 0 && staged.length === 0;
   sendButton.hidden = empty;
   recordButton.hidden = !empty;
 }

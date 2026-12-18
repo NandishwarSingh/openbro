@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app";
@@ -391,4 +391,160 @@ test("every update to a message has a later updatedAt, so a late copy can't undo
   await settle(app);
   expect(mine.map((m) => m.status)).toEqual(["sent", "heard", "working", "done"]);
   for (let i = 1; i < mine.length; i++) expect(mine[i].updatedAt).toBeGreaterThan(mine[i - 1].updatedAt);
+});
+
+const FIXTURES = join(import.meta.dir, "fixtures");
+const fixture = (name: string) => new Uint8Array(readFileSync(join(FIXTURES, name)));
+
+function upload(bytes: Uint8Array, name: string, { session, caption = "", id = clientId(), origin = `https://${HOST}` }: { session: string; caption?: string; id?: string; origin?: string }) {
+  const form = new FormData();
+  form.append("clientId", id);
+  form.append("caption", caption);
+  form.append("file", new File([bytes], name));
+  return new Request(`http://${HOST}/api/files`, { method: "POST", headers: { host: HOST, origin, cookie: `openbro_session=${session}` }, body: form });
+}
+
+type Sent = { type: string; text?: string; source?: { media_type: string } };
+const shapes = (content: unknown) => (typeof content === "string" ? ["string"] : (content as Sent[]).map((block) => (block.type === "text" ? "text" : `${block.type}:${block.source!.media_type}`)));
+
+function looking() {
+  const seen: unknown[] = [];
+  return {
+    seen,
+    think: async (content: unknown) => {
+      seen.push(content);
+      return "dekh liya";
+    },
+  };
+}
+
+test("a photo is shown to the brain as an image with my question, and gets a preview", async () => {
+  const brain = looking();
+  const { app, handle } = setup({ think: brain.think as never });
+  const session = await signIn(handle);
+  const response = await handle(upload(fixture("photo.jpg"), "chart.jpg", { session, caption: "kis din sabse zyada?" }));
+  expect(response.status).toBe(201);
+  const { message } = await response.json();
+  expect(message).toMatchObject({ author: "me", kind: "image", body: "kis din sabse zyada?" });
+  expect(message.file).toMatchObject({ kind: "image", type: "image/jpeg", name: "chart.jpg", previewUrl: `/api/files/${message.file.id}/preview` });
+  expect([message.file.width, message.file.height]).toEqual([160, 106]);
+  await settle(app);
+  expect(shapes(brain.seen[0])).toEqual(["image:image/jpeg", "text"]);
+  const text = (brain.seen[0] as Sent[])[1].text!;
+  expect(text).toContain('I sent you a photo named "chart.jpg"; it\'s attached above. Answer what I asked about it.');
+  expect(text).toEndWith("Me now: kis din sabse zyada?");
+  const preview = await handle(request(message.file.previewUrl, { session }));
+  expect(preview.headers.get("content-type")).toBe("image/jpeg");
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.map((m: { author: string; kind: string; body: string }) => `${m.author}:${m.kind}:${m.body}`)).toEqual(["me:image:kis din sabse zyada?", "bro:text:dekh liya"]);
+});
+
+test("an iPhone HEIC photo becomes a JPEG for the brain and the chat, and the original downloads", async () => {
+  const brain = looking();
+  const { app, handle } = setup({ think: brain.think as never });
+  const session = await signIn(handle);
+  const { message } = await (await handle(upload(fixture("photo.heic"), "IMG_0042.HEIC", { session }))).json();
+  expect(message.file.type).toBe("image/heic");
+  await settle(app);
+  expect(shapes(brain.seen[0])).toEqual(["image:image/jpeg", "text"]);
+  expect((brain.seen[0] as Sent[])[1].text).toContain("I sent it without a message");
+  const preview = await handle(request(message.file.previewUrl, { session }));
+  const jpeg = new Uint8Array(await preview.arrayBuffer());
+  expect([...jpeg.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+  const original = await handle(request(message.file.url, { session }));
+  expect(original.headers.get("content-type")).toBe("application/octet-stream");
+  expect(original.headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''IMG_0042.HEIC");
+});
+
+test("a PDF goes to the brain as a document and gets a first-page preview", async () => {
+  const brain = looking();
+  const { app, handle } = setup({ think: brain.think as never });
+  const session = await signIn(handle);
+  const { message } = await (await handle(upload(fixture("doc.pdf"), "invoice.pdf", { session, caption: "total kitna?" }))).json();
+  expect(message).toMatchObject({ kind: "pdf", file: { type: "application/pdf" } });
+  expect(message.file.previewUrl).not.toBeNull();
+  await settle(app);
+  expect(shapes(brain.seen[0])).toEqual(["document:application/pdf", "text"]);
+  const pdf = await handle(request(message.file.url, { session }));
+  expect(pdf.headers.get("content-type")).toBe("application/pdf");
+  expect(pdf.headers.get("content-disposition")).toStartWith("inline");
+  expect(pdf.headers.get("content-security-policy")).toBeNull();
+});
+
+test("a video goes to the brain as frames plus what is said, and a follow-up reuses it without hearing again", async () => {
+  const brain = looking();
+  const heard: string[] = [];
+  const { app, handle } = setup({
+    think: brain.think as never,
+    hear: async (audio) => {
+      heard.push(audio.type);
+      return "beep ki awaaz";
+    },
+  });
+  const session = await signIn(handle);
+  const { message } = await (await handle(upload(fixture("clip.mp4"), "clip.mp4", { session, caption: "isme kya hai?" }))).json();
+  expect(message).toMatchObject({ kind: "video", file: { type: "video/mp4", duration: 2 } });
+  await settle(app);
+  const first = brain.seen[0] as Sent[];
+  expect(shapes(first).filter((shape) => shape === "image:image/jpeg").length).toBe(2);
+  expect(first[0].text).toBe("Frame 1 of 2, at about 0.5 s:");
+  expect(first.at(-1)!.text).toStartWith("These 2 frames are evenly spaced samples of a 2.0 s video, so don't judge how long something was on screen from how many frames show it.\nWhat is said in the video, through speech recognition: beep ki awaaz\n\nIt is ");
+  expect(heard).toEqual(["audio/wav"]);
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "aur kitni lambi hai?" } }));
+  await settle(app);
+  const second = brain.seen[1] as Sent[];
+  expect(shapes(second).filter((shape) => shape === "image:image/jpeg").length).toBe(2);
+  expect(second.at(-1)!.text).toStartWith("This is the video I sent just before, again for reference.\nThese 2 frames are evenly spaced samples of a 2.0 s video, so don't judge how long something was on screen from how many frames show it.\nWhat is said in the video, through speech recognition: beep ki awaaz\n\n");
+  expect(second.at(-1)!.text).toEndWith("Me now: aur kitni lambi hai?");
+  expect(heard).toEqual(["audio/wav"]);
+});
+
+test("a web page or script uploaded as a file is only ever downloaded, never run", async () => {
+  const brain = looking();
+  const { app, handle } = setup({ think: brain.think as never });
+  const session = await signIn(handle);
+  const html = new TextEncoder().encode("<script>fetch('/api/messages')</script>");
+  const { message } = await (await handle(upload(html, "page.html", { session }))).json();
+  expect(message).toMatchObject({ kind: "plain", file: { type: "text/plain; charset=utf-8", name: "page.html" } });
+  const served = await handle(request(message.file.url, { session }));
+  expect(served.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(served.headers.get("content-security-policy")).toContain("sandbox");
+  const binary = await (await handle(upload(new Uint8Array([0, 1, 2, 3, 0, 255]), "../../evil.svg", { session }))).json();
+  expect(binary.message.file).toMatchObject({ type: "application/octet-stream", name: "evil.svg" });
+  const download = await handle(request(binary.message.file.url, { session }));
+  expect(download.headers.get("content-type")).toBe("application/octet-stream");
+  expect(download.headers.get("content-disposition")).toStartWith("attachment");
+  await settle(app);
+  expect((brain.seen[0] as Sent[]).at(-1)!.text).toStartWith("The file says:\n<script>");
+});
+
+test("uploads need a session, this origin, a file and a sane size", async () => {
+  const { handle } = setup();
+  const session = await signIn(handle);
+  expect((await handle(upload(fixture("photo.jpg"), "a.jpg", { session: "nope" }))).status).toBe(401);
+  expect((await handle(upload(fixture("photo.jpg"), "a.jpg", { session, origin: "https://evil.example" }))).status).toBe(403);
+  expect((await handle(upload(new Uint8Array(), "empty.txt", { session }))).status).toBe(400);
+  expect((await handle(upload(fixture("photo.jpg"), "a.jpg", { session, id: "bad id" }))).status).toBe(400);
+  const huge = new Request(`http://${HOST}/api/files`, { method: "POST", headers: { host: HOST, origin: `https://${HOST}`, cookie: `openbro_session=${session}`, "content-type": "multipart/form-data; boundary=x", "content-length": String(200 * 1024 * 1024) }, body: "x" });
+  expect((await handle(huge)).status).toBe(413);
+});
+
+test("the Mac can send me a file with the token, and nobody else can", async () => {
+  const { app, handle } = setup();
+  const session = await signIn(handle);
+  const form = () => {
+    const body = new FormData();
+    body.append("file", new File([fixture("doc.pdf")], "notes.pdf"));
+    body.append("caption", "ye rahi PDF");
+    return body;
+  };
+  expect((await handle(new Request(`http://${HOST}/api/send`, { method: "POST", headers: { host: HOST }, body: form() }))).status).toBe(401);
+  expect((await handle(new Request(`http://${HOST}/api/send`, { method: "POST", headers: { host: HOST, cookie: `openbro_session=${session}` }, body: form() }))).status).toBe(401);
+  const sent = await handle(new Request(`http://${HOST}/api/send`, { method: "POST", headers: { host: HOST, authorization: `Bearer ${token}` }, body: form() }));
+  expect(sent.status).toBe(201);
+  await settle(app);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({ author: "bro", kind: "pdf", body: "ye rahi PDF", status: "done", source: "mac", file: { name: "notes.pdf" } });
 });

@@ -18,10 +18,15 @@ export type FileInfo = {
   size: number;
   duration: number | null;
   peaks: number[] | null;
+  width: number | null;
+  height: number | null;
   url: string;
+  previewUrl: string | null;
 };
 
-export type StoredFile = FileInfo & { stored: string; messageId: number };
+export type StoredFile = FileInfo & { stored: string; preview: string | null; text: string | null; messageId: number };
+
+export type NewFile = { id: string; kind: string; type: string; name?: string; stored: string; size: number; duration?: number | null; peaks?: number[] | null; width?: number | null; height?: number | null; preview?: string | null; text?: string | null };
 
 export type Message = {
   id: number;
@@ -47,6 +52,10 @@ type FileRow = {
   size: number;
   duration: number | null;
   peaks: string | null;
+  width: number | null;
+  height: number | null;
+  preview: string | null;
+  text: string | null;
 };
 
 type Row = {
@@ -67,7 +76,12 @@ type Row = {
   f_size: number | null;
   f_duration: number | null;
   f_peaks: string | null;
+  f_width: number | null;
+  f_height: number | null;
+  f_preview: string | null;
 };
+
+const peaksOf = (value: string | null) => (value ? value.split(",").map(Number) : null);
 
 const toFile = (row: FileRow): StoredFile => ({
   id: row.id,
@@ -76,10 +90,15 @@ const toFile = (row: FileRow): StoredFile => ({
   type: row.type,
   name: row.name,
   stored: row.stored,
+  preview: row.preview,
+  text: row.text,
   size: row.size,
   duration: row.duration,
-  peaks: row.peaks ? row.peaks.split(",").map(Number) : null,
+  peaks: peaksOf(row.peaks),
+  width: row.width,
+  height: row.height,
   url: `/api/files/${row.id}`,
+  previewUrl: row.preview ? `/api/files/${row.id}/preview` : null,
 });
 
 const toMessage = (row: Row): Message => ({
@@ -94,11 +113,23 @@ const toMessage = (row: Row): Message => ({
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   file: row.f_id
-    ? { id: row.f_id, kind: row.f_kind!, type: row.f_type!, name: row.f_name!, size: row.f_size!, duration: row.f_duration, peaks: row.f_peaks ? row.f_peaks.split(",").map(Number) : null, url: `/api/files/${row.f_id}` }
+    ? {
+        id: row.f_id,
+        kind: row.f_kind!,
+        type: row.f_type!,
+        name: row.f_name!,
+        size: row.f_size!,
+        duration: row.f_duration,
+        peaks: peaksOf(row.f_peaks),
+        width: row.f_width,
+        height: row.f_height,
+        url: `/api/files/${row.f_id}`,
+        previewUrl: row.f_preview ? `/api/files/${row.f_id}/preview` : null,
+      }
     : null,
 });
 
-const SELECT = "SELECT m.*, f.id AS f_id, f.kind AS f_kind, f.type AS f_type, f.name AS f_name, f.size AS f_size, f.duration AS f_duration, f.peaks AS f_peaks FROM messages m LEFT JOIN files f ON f.message_id = m.id";
+const SELECT = "SELECT m.*, f.id AS f_id, f.kind AS f_kind, f.type AS f_type, f.name AS f_name, f.size AS f_size, f.duration AS f_duration, f.peaks AS f_peaks, f.width AS f_width, f.height AS f_height, f.preview AS f_preview FROM messages m LEFT JOIN files f ON f.message_id = m.id";
 
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
@@ -119,17 +150,17 @@ export function openStore(path: string) {
   const older = db.query<Row, [number, number]>(`SELECT * FROM (${SELECT} WHERE m.id < ? ORDER BY m.id DESC LIMIT ?) ORDER BY id`);
   const since = db.query<Row, [number]>(`${SELECT} WHERE m.created_at >= ? ORDER BY m.id`);
   const unfinished = db.query<Row, []>(`${SELECT} WHERE m.author = 'me' AND m.status IN ('sent', 'heard', 'working') ORDER BY m.id`);
-  const insertFile = db.query("INSERT INTO files (id, message_id, kind, type, name, stored, size, duration, peaks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const insertFile = db.query("INSERT INTO files (id, message_id, kind, type, name, stored, size, duration, peaks, width, height, preview, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const fileById = db.query<FileRow, [string]>("SELECT * FROM files WHERE id = ?");
   const reload = (row: { id: number } | null) => (row ? toMessage(byId.get(row.id)!) : null);
 
   return {
-    addMessage(fields: { clientId?: string | null; author: Author; kind?: string; body: string; replyTo?: number | null; status: Status; source?: string; file?: { id: string; kind: string; type: string; name?: string; stored: string; size: number; duration?: number | null; peaks?: number[] | null } }) {
+    addMessage(fields: { clientId?: string | null; author: Author; kind?: string; body: string; replyTo?: number | null; status: Status; source?: string; file?: NewFile }) {
       const now = Date.now();
       return db.transaction(() => {
         const row = insert.get(fields.clientId ?? null, fields.author, fields.kind ?? "text", fields.body, fields.replyTo ?? null, fields.status, fields.source ?? "phone", now, now)!;
         const file = fields.file;
-        if (file) insertFile.run(file.id, row.id, file.kind, file.type, file.name ?? "", file.stored, file.size, file.duration ?? null, file.peaks?.join(",") ?? null, now);
+        if (file) insertFile.run(file.id, row.id, file.kind, file.type, file.name ?? "", file.stored, file.size, file.duration ?? null, file.peaks?.join(",") ?? null, file.width ?? null, file.height ?? null, file.preview ?? null, file.text ?? null, now);
         return reload(row)!;
       })();
     },
@@ -139,6 +170,11 @@ export function openStore(path: string) {
       const row = fileById.get(id);
       return row ? toFile(row) : null;
     },
+    fileOf: (messageId: number) => {
+      const row = db.query<FileRow, [number]>("SELECT * FROM files WHERE message_id = ?").get(messageId);
+      return row ? toFile(row) : null;
+    },
+    setFileText: (id: string, text: string) => void db.query("UPDATE files SET text = ? WHERE id = ?").run(text, id),
     message: (id: number) => {
       const row = byId.get(id);
       return row ? toMessage(row) : null;

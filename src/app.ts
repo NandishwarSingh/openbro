@@ -2,7 +2,8 @@ import type { Server } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import type { Think } from "./brain";
-import { createChat, readChatText, readPeaks } from "./chat";
+import { INLINE_TYPES } from "./attachments";
+import { createChat, readCaption, readChatText, readPeaks } from "./chat";
 import { createConversation, type Speak } from "./conversation";
 import type { Hear } from "./hearing";
 import type { Store } from "./store";
@@ -16,6 +17,7 @@ const SESSION_COOKIE = "openbro_session";
 const CLIENT_ID = /^[\w-]{8,64}$/;
 const FILE_ID = /^[\w-]{16}$/;
 const MAX_VOICE_BYTES = 7 * 1024 * 1024;
+export const MAX_FILE_BYTES = 150 * 1024 * 1024;
 
 const WEB_DIR = join(import.meta.dir, "..", "web");
 const TYPES: Record<string, string> = {
@@ -117,12 +119,53 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
     return json({ message: result.message }, result.created ? 201 : 200);
   }
 
-  function serveFile(request: Request, id: string) {
+  async function readUpload(request: Request) {
+    if (!(request.headers.get("content-type") ?? "").startsWith("multipart/form-data")) return { error: text("Send a form with a file", 415) };
+    if (Number(request.headers.get("content-length") ?? 0) > MAX_FILE_BYTES + 64 * 1024) return { error: text("That file is too big, the limit is 150 MB", 413) };
+    const form = await request.formData().catch(() => null);
+    const file = form?.get("file");
+    const caption = readCaption(form?.get("caption") ?? "");
+    if (!(file instanceof Blob) || file.size === 0 || caption === null) return { error: text("Send a form with a file", 400) };
+    if (file.size > MAX_FILE_BYTES) return { error: text("That file is too big, the limit is 150 MB", 413) };
+    return { form: form!, file, caption, name: file instanceof File ? file.name : "file" };
+  }
+
+  async function sendFile(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many messages, wait a minute", 429);
+    const upload = await readUpload(request);
+    if (upload.error) return upload.error;
+    const clientId = upload.form.get("clientId");
+    if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) return text("Send a form with clientId and a file", 400);
+    const { message, created } = await chat.sendFile({ clientId, bytes: new Uint8Array(await upload.file.arrayBuffer()), name: upload.name, caption: upload.caption, source: upload.form.get("source") === "laptop" ? "laptop" : "phone" });
+    return json({ message }, created ? 201 : 200);
+  }
+
+  async function sendFromMac(request: Request) {
+    const authorization = request.headers.get("authorization") ?? "";
+    if (!authorization.startsWith("Bearer ") || !checkToken(authorization.slice(7))) return text("Unauthorized", 401);
+    if (!withinLimit()) return text("Too many requests", 429);
+    const upload = await readUpload(request);
+    if (upload.error) return upload.error;
+    const message = await chat.sendFromMac({ bytes: new Uint8Array(await upload.file.arrayBuffer()), name: upload.name, caption: upload.caption });
+    return json({ message }, 201);
+  }
+
+  function serveFile(request: Request, id: string, preview: boolean) {
     const found = FILE_ID.test(id) ? chat.file(id) : null;
-    if (!found) return text("Not found", 404);
-    const file = Bun.file(found.path);
+    const path = preview ? found?.previewPath : found?.path;
+    if (!found || !path) return text("Not found", 404);
+    const file = Bun.file(path);
     const size = file.size;
-    const headers = { "content-type": found.type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" };
+    const inline = preview || INLINE_TYPES.has(found.type);
+    const headers = {
+      "content-type": preview ? "image/jpeg" : inline ? found.type : "application/octet-stream",
+      "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(found.name || "file")}`,
+      "accept-ranges": "bytes",
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      ...(found.type === "application/pdf" && !preview ? {} : { "content-security-policy": "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox" }),
+    };
     const range = (request.headers.get("range") ?? "").match(/^bytes=(\d*)-(\d*)$/);
     if (!range || (!range[1] && !range[2])) return new Response(file, { headers: { ...headers, "content-length": String(size) } });
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
@@ -171,6 +214,7 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
 
   function api(request: Request, pathname: string) {
     const { method } = request;
+    if (pathname === "/api/send") return method === "POST" ? sendFromMac(request) : text("Method not allowed", 405);
     if (pathname === "/api/session") {
       if (method === "GET") return json({ signedIn: signedIn(request) });
       if (method === "POST") return signIn(request);
@@ -184,8 +228,9 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
       return text("Method not allowed", 405);
     }
     if (pathname === "/api/voice") return method === "POST" ? sendVoice(request) : text("Method not allowed", 405);
-    const file = pathname.match(/^\/api\/files\/([^/]+)$/);
-    if (file) return method === "GET" || method === "HEAD" ? serveFile(request, file[1]) : text("Method not allowed", 405);
+    if (pathname === "/api/files") return method === "POST" ? sendFile(request) : text("Method not allowed", 405);
+    const file = pathname.match(/^\/api\/files\/([^/]+?)(\/preview)?$/);
+    if (file) return method === "GET" || method === "HEAD" ? serveFile(request, file[1], Boolean(file[2])) : text("Method not allowed", 405);
     const retry = pathname.match(/^\/api\/messages\/(\d+)\/retry$/);
     if (retry) return method === "POST" ? retryMessage(request, Number(retry[1])) : text("Method not allowed", 405);
     if (pathname === "/api/events") return method === "GET" ? events(request) : text("Method not allowed", 405);

@@ -2,13 +2,15 @@ import type { Subprocess } from "bun";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Block } from "./attachments";
 
-export type Think = (prompt: string, signal?: AbortSignal) => Promise<string>;
+export type Think = (prompt: string | Block[], signal?: AbortSignal) => Promise<string>;
 
 type Mind = { process: Subprocess<"pipe", "pipe", "ignore">; at: number };
 
 const SPARE_MAX_AGE = 10 * 60_000;
 const ANSWER_TIMEOUT = 20_000;
+const LOOK_TIMEOUT = 90_000;
 
 export const SYSTEM_PROMPT = `You are OpenBro, the user's personal assistant. You live on their Mac. They talk to you through a chat on their phone, by typing or with voice notes, and out loud at the laptop.
 
@@ -64,7 +66,7 @@ export function createBrain({ command = ["claude"], model, effort, system = SYST
     const { process: mind } = take();
     const stop = () => mind.kill();
     signal?.addEventListener("abort", stop, { once: true });
-    const timer = setTimeout(stop, ANSWER_TIMEOUT);
+    const timer = setTimeout(stop, typeof prompt === "string" ? ANSWER_TIMEOUT : LOOK_TIMEOUT);
     try {
       mind.stdin.write(`${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`);
       mind.stdin.flush();

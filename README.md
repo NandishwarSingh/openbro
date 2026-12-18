@@ -10,6 +10,8 @@ Needs Bun, Claude Code (logged in), whisper.cpp (`brew install whisper-cpp`), Ta
 
     bin/start
 
+`bin/send-file <file> [message]` sends a file from the Mac into the chat.
+
 `bin/install` keeps it running from login, and turns Tailscale back on when it drops. `bin/install remove` undoes that. The log, with what was said, is in `~/Library/Logs/openbro.log`.
 
 The service listens on the Mac's Tailscale address. My VPS serves it over HTTPS at openbro.nandishwarsingh.com with Caddy, proxying to that address over Tailscale. On the iPhone, open that address in Safari, then Share, Add to Home Screen, and paste the token once to sign in. The chat history lives in `data/openbro.db` on the Mac.

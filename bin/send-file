@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+if [ $# -lt 1 ] || [ ! -f "$1" ]; then
+  echo "usage: bin/send-file <file> [message]" >&2
+  exit 2
+fi
+url="${OPENBRO_URL:-http://$(tailscale ip -4):7700}"
+token="${OPENBRO_TOKEN:-$(security find-generic-password -s openbro/token -w)}"
+printf 'header = "Authorization: Bearer %s"\n' "$token" |
+  curl -sS --fail-with-body -K - -F "file=@\"$1\"" --form-string "caption=${2:-}" "$url/api/send" >/dev/null
+echo "sent $(basename "$1")"
