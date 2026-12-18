@@ -9,6 +9,10 @@ const MIN_SECONDS = 0.5;
 const CANCEL_DISTANCE = 110;
 const MAX_FILE_BYTES = 150 * 1024 * 1024;
 const ATTACHMENT_KINDS = new Set(["image", "video", "pdf", "document", "plain", "file"]);
+const WAIT = 2500;
+const SILENT_FOR = 22_000;
+const SIGNED_IN = "openbro.signedIn";
+const RECENT = "openbro.recent";
 const LINK = /\bhttps?:\/\/[^\s<]+[^\s<.,:;"')\]!?]/g;
 const EMOJI = /(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])(?:[\u{FE0F}\u{1F3FB}-\u{1F3FF}]|\u{200D}\p{Extended_Pictographic})*/gu;
 
@@ -58,6 +62,8 @@ let playing = null;
 let staged = [];
 let presenceTimer = 0;
 let openTarget = Number(new URLSearchParams(location.search).get("m")) || 0;
+let lastHeard = Date.now();
+let recheckTimer = 0;
 
 sendButton.append(icon("send"));
 recordButton.append(icon("mic"));
@@ -69,6 +75,7 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data?.type === "open" && event.data.id) openAt(event.data.id);
+    if (event.data?.type === "updated") reloadWhenIdle();
   });
 }
 notifyButton.addEventListener("click", () => turnOnNotifications(true));
@@ -128,6 +135,11 @@ composer.addEventListener("submit", (event) => {
   event.preventDefault();
   const text = input.value.trim();
   if (!text && staged.length === 0) return;
+  if (presence.dataset.state === "asleep") {
+    showHint("Your laptop is asleep. This stays here until it's awake.");
+    recheck();
+    return;
+  }
   input.value = "";
   if (staged.length) sendStaged(text);
   else send(text);
@@ -198,11 +210,38 @@ document.addEventListener("visibilitychange", () => {
   refresh();
 });
 
+async function reach(path, init = {}) {
+  try {
+    const response = await fetch(path, { ...init, signal: AbortSignal.timeout(WAIT) });
+    return response.status >= 502 && response.status <= 504 ? null : response;
+  } catch {
+    return null;
+  }
+}
+
 async function start() {
-  const session = await fetch("/api/session").then((r) => r.json()).catch(() => null);
-  if (session && !session.signedIn) return showSignin(session.passkeys);
-  const response = await fetch(`/api/messages?limit=${PAGE}`).catch(() => null);
-  if (response?.status === 401) return showSignin();
+  const sessionResponse = await reach("/api/session");
+  if (!sessionResponse) {
+    if (localStorage.getItem(SIGNED_IN) !== "1") {
+      showSignin(false);
+      signinError.textContent = "Can't reach your Mac. It may be asleep.";
+      return;
+    }
+    signin.hidden = true;
+    app.hidden = false;
+    for (const message of JSON.parse(localStorage.getItem(RECENT) ?? "[]")) remember(message);
+    render({ stick: true });
+    return asleep();
+  }
+  const session = await sessionResponse.json();
+  if (!session.signedIn) {
+    localStorage.removeItem(SIGNED_IN);
+    localStorage.removeItem(RECENT);
+    return showSignin(session.passkeys);
+  }
+  localStorage.setItem(SIGNED_IN, "1");
+  const response = await reach(`/api/messages?limit=${PAGE}`);
+  if (response?.status === 401) return showSignin(true);
   signin.hidden = true;
   app.hidden = false;
   if (response?.ok) {
@@ -220,6 +259,36 @@ async function start() {
     openAt(target);
   }
 }
+
+function reloadWhenIdle() {
+  const idle = () => !hold && !playing && staged.length === 0 && !input.value.trim() && pending.size === 0 && viewer.hidden;
+  if (idle()) return location.reload();
+  const later = setInterval(() => idle() && (clearInterval(later), location.reload()), 2000);
+}
+
+function asleep() {
+  events?.close();
+  events = null;
+  setPresence("asleep");
+  clearTimeout(recheckTimer);
+  recheckTimer = setTimeout(recheck, 5000);
+}
+
+async function recheck() {
+  const response = await reach("/api/session");
+  if (!response) return asleep();
+  if (!(await response.json()).signedIn) return showSignin(true);
+  setPresence("connecting");
+  connect();
+  refresh();
+  reportPresence();
+}
+
+setInterval(async () => {
+  if (app.hidden || document.hidden || presence.dataset.state !== "online" || Date.now() - lastHeard < SILENT_FOR) return;
+  if (!(await reach("/api/session"))) asleep();
+  else lastHeard = Date.now();
+}, 5000);
 
 function reportPresence() {
   clearInterval(presenceTimer);
@@ -307,29 +376,31 @@ function showSignin(hasPasskeys = true) {
 
 function connect() {
   events?.close();
+  lastHeard = Date.now();
   events = new EventSource("/api/events");
   events.addEventListener("open", () => {
+    lastHeard = Date.now();
     setPresence("online");
     refresh();
   });
+  events.addEventListener("ping", () => (lastHeard = Date.now()));
   events.addEventListener("message", (event) => {
+    lastHeard = Date.now();
     remember(JSON.parse(event.data));
     render();
   });
   events.addEventListener("error", async () => {
-    clearTimeout(offlineTimer);
-    offlineTimer = setTimeout(() => events?.readyState !== EventSource.OPEN && setPresence("offline"), 1500);
-    if (events.readyState !== EventSource.CLOSED) return;
-    const check = await fetch(`/api/messages?limit=1`).catch(() => null);
-    if (check?.status === 401) return showSignin();
-    setTimeout(connect, 3000);
+    const response = await reach("/api/session");
+    if (!response) return asleep();
+    if (!(await response.json()).signedIn) return showSignin(true);
+    if (events?.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
   });
 }
 
 function setPresence(state) {
   clearTimeout(offlineTimer);
   presence.dataset.state = state;
-  presenceText.textContent = state === "online" ? "on your Mac" : state === "offline" ? "Can't reach your Mac" : "Connecting";
+  presenceText.textContent = state === "online" ? "on your Mac" : state === "asleep" ? "Laptop is asleep" : "Connecting";
 }
 
 async function refresh() {
@@ -369,7 +440,7 @@ function remember(message) {
 }
 
 async function send(text) {
-  const local = { clientId: crypto.randomUUID(), author: "me", body: text, status: "sending", createdAt: Date.now() };
+  const local = { clientId: crypto.randomUUID(), author: "me", kind: "text", body: text, status: "sending", createdAt: Date.now() };
   pending.set(local.clientId, local);
   render({ stick: true });
   await post(local);
@@ -389,8 +460,26 @@ async function post(local) {
     render();
     return;
   }
+  if (local.kind === "text" || !local.kind) {
+    const response = await reach("/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: local.clientId, text: local.body }) });
+    if (!response) {
+      pending.delete(local.clientId);
+      if (!input.value.trim()) {
+        input.value = local.body;
+        resizeInput();
+      }
+      render();
+      showHint("Your laptop is asleep. Your message is back in the box.");
+      return asleep();
+    }
+    if (response.status === 401) return showSignin(true);
+    if (response.ok) remember((await response.json()).message);
+    else local.status = "unsent";
+    render();
+    return;
+  }
   try {
-    const response = local.kind === "voice" ? await fetch("/api/voice", { method: "POST", body: voiceForm(local) }) : await fetch("/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: local.clientId, text: local.body }) });
+    const response = await fetch("/api/voice", { method: "POST", body: voiceForm(local) });
     if (response.status === 401) return showSignin();
     if (!response.ok) throw new Error(`send ${response.status}`);
     const { message } = await response.json();
@@ -661,6 +750,10 @@ function render({ stick = false } = {}) {
   for (const key of elements.keys()) if (!keys.has(key)) elements.delete(key);
   list.replaceChildren(...nodes);
   if (playing) paintPlayer();
+  const recent = [...stored.values()].sort((a, b) => a.id - b.id).slice(-PAGE);
+  try {
+    localStorage.setItem(RECENT, JSON.stringify(recent));
+  } catch {}
   empty.hidden = nodes.length > 0;
   if (stick || wasNearBottom) log.scrollTop = log.scrollHeight;
   else if (added) jump.hidden = false;

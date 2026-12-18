@@ -278,7 +278,7 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
           }
         };
         const unsubscribe = chat.subscribe((message) => write(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
-        const ping = setInterval(() => write(": ping\n\n"), PING_EVERY);
+        const ping = setInterval(() => write("event: ping\ndata: {}\n\n"), PING_EVERY);
         stop = () => {
           clearInterval(ping);
           unsubscribe();

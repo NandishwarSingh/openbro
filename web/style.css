@@ -143,7 +143,7 @@ header {
   background: var(--ok);
 }
 
-#presence[data-state="offline"] .dot {
+#presence[data-state="asleep"] .dot {
   background: var(--danger);
 }
 
