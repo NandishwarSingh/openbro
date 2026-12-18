@@ -5,14 +5,16 @@ import type { Think } from "./brain";
 import { INLINE_TYPES } from "./attachments";
 import { createChat, readCaption, readChatText, readPeaks } from "./chat";
 import { createConversation, type Speak } from "./conversation";
+import { readSubscription, sendPush, type Vapid } from "./push";
 import type { Hear } from "./hearing";
-import type { Store } from "./store";
+import type { Message, Store } from "./store";
 import { createTalk, newTalk } from "./talk";
 
 const MAX_TEXT_LENGTH = 2000;
 const MINUTE = 60_000;
 const PAGE_LIMIT = 100;
 const PING_EVERY = 15_000;
+const VISIBLE_FOR = 35_000;
 const SESSION_COOKIE = "openbro_session";
 const CLIENT_ID = /^[\w-]{8,64}$/;
 const FILE_ID = /^[\w-]{16}$/;
@@ -29,16 +31,39 @@ const TYPES: Record<string, string> = {
   woff2: "font/woff2",
 };
 const PAGES: Record<string, string> = Object.fromEntries(
-  ["chat.js", "icons.js", "recorder.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
+  ["chat.js", "sw.js", "icons.js", "recorder.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
 );
 PAGES["/"] = "index.html";
 
-export function createApp({ token, speak, hear, think, store, files, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; turnsPerMinute: number; recordings?: string }) {
+export function createApp({ token, speak, hear, think, store, files, turnsPerMinute, recordings, vapid, pushFetch }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
   const chat = createChat({ store, think, hear, speak, files });
   let windowStart = 0;
   let turnsInWindow = 0;
+  let visibleAt = 0;
+
+  chat.subscribe((message) => {
+    if (message.author === "bro" && message.createdAt === message.updatedAt) void notify(message);
+  });
+
+  async function notify(message: Message) {
+    if (!vapid || Date.now() - visibleAt < VISIBLE_FOR) return;
+    const payload = { id: message.id, title: "OpenBro", body: preview(message), url: `/?m=${message.id}` };
+    await Promise.all(
+      store.pushes().map(async (subscription) => {
+        try {
+          const status = await sendPush(vapid, subscription, payload, pushFetch ? { fetcher: pushFetch } : {});
+          if (status === 404 || status === 410) store.dropPush(subscription.endpoint);
+          else store.pushed(subscription.endpoint, status < 400);
+          if (status >= 400) console.error("push", status, new URL(subscription.endpoint).host);
+        } catch (error) {
+          store.pushed(subscription.endpoint, false);
+          console.error("push", error instanceof Error ? error.message : error);
+        }
+      }),
+    );
+  }
 
   function checkToken(given: unknown) {
     const bytes = new TextEncoder().encode(typeof given === "string" ? given : "");
@@ -181,6 +206,27 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
     return message ? json({ message }) : text("Nothing to retry", 404);
   }
 
+  async function subscribePush(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!vapid) return text("Notifications aren't set up on the Mac", 503);
+    const body = isJson(request) ? await request.json().catch(() => null) : null;
+    if (request.method === "DELETE") {
+      if (typeof body?.endpoint === "string") store.dropPush(body.endpoint);
+      return new Response(null, { status: 204 });
+    }
+    const subscription = readSubscription(body?.subscription);
+    if (!subscription) return text("Send a push subscription from a known push service", 400);
+    store.savePush(subscription);
+    return new Response(null, { status: 204 });
+  }
+
+  async function presence(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    const body = isJson(request) ? await request.json().catch(() => null) : null;
+    visibleAt = body?.visible === true ? Date.now() : 0;
+    return new Response(null, { status: 204 });
+  }
+
   function events(request: Request) {
     const encoder = new TextEncoder();
     let stop = () => {};
@@ -234,6 +280,9 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
     const retry = pathname.match(/^\/api\/messages\/(\d+)\/retry$/);
     if (retry) return method === "POST" ? retryMessage(request, Number(retry[1])) : text("Method not allowed", 405);
     if (pathname === "/api/events") return method === "GET" ? events(request) : text("Method not allowed", 405);
+    if (pathname === "/api/push/key") return method === "GET" ? (vapid ? json({ publicKey: vapid.publicKey }) : text("Notifications aren't set up on the Mac", 503)) : text("Method not allowed", 405);
+    if (pathname === "/api/push/subscription") return method === "POST" || method === "DELETE" ? subscribePush(request) : text("Method not allowed", 405);
+    if (pathname === "/api/presence") return method === "POST" ? presence(request) : text("Method not allowed", 405);
     return text("Not found", 404);
   }
 
@@ -261,6 +310,14 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
   chat.resume();
   const websocket = createTalk({ checkToken, withinLimit, hear, conversation, recordings });
   return { fetch, websocket, chat };
+}
+
+function preview(message: Message) {
+  const words = message.body.replace(/\s+/g, " ").trim();
+  const cut = (value: string) => (value.length > 180 ? `${value.slice(0, 177)}...` : value);
+  if (message.kind === "voice") return cut(`Voice note: ${words}`);
+  if (message.kind !== "text") return cut(`Sent ${message.file?.name || "a file"}${words ? `: ${words}` : ""}`);
+  return cut(words);
 }
 
 function text(body: string, status: number) {

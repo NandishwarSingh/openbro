@@ -39,6 +39,7 @@ const viewerOriginal = $("viewer-original");
 const viewerClose = $("viewer-close");
 const presence = $("presence");
 const presenceText = $("presence-text");
+const notifyButton = $("notify");
 
 const touch = matchMedia("(pointer: coarse)").matches;
 const stored = new Map();
@@ -53,11 +54,22 @@ let hintTimer = 0;
 const player = new Audio();
 let playing = null;
 let staged = [];
+let presenceTimer = 0;
+let openTarget = Number(new URLSearchParams(location.search).get("m")) || 0;
 
 sendButton.append(icon("send"));
 recordButton.append(icon("mic"));
 recCancel.append(icon("left"), "Slide left to cancel");
 attachButton.append(icon("attach"));
+notifyButton.prepend(icon("bell"));
+if (openTarget) history.replaceState(null, "", "/");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type === "open" && event.data.id) openAt(event.data.id);
+  });
+}
+notifyButton.addEventListener("click", () => turnOnNotifications(true));
 viewerClose.append(icon("close"));
 jump.append(icon("down"));
 fitToViewport();
@@ -140,6 +152,7 @@ player.addEventListener("pause", () => paintPlayer());
 player.addEventListener("play", () => paintPlayer());
 
 document.addEventListener("visibilitychange", () => {
+  reportPresence();
   if (document.hidden && hold) cancelHold();
   if (document.hidden || app.hidden) return;
   if (!events || events.readyState === EventSource.CLOSED) connect();
@@ -160,6 +173,89 @@ async function start() {
   }
   render({ stick: true });
   connect();
+  reportPresence();
+  setUpNotifications();
+  if (openTarget) {
+    const target = openTarget;
+    openTarget = 0;
+    openAt(target);
+  }
+}
+
+function reportPresence() {
+  clearInterval(presenceTimer);
+  if (app.hidden) return;
+  const visible = !document.hidden;
+  fetch("/api/presence", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ visible }), keepalive: true }).catch(() => {});
+  if (visible) {
+    presenceTimer = setInterval(reportPresence, 20_000);
+    clearNotifications();
+  }
+}
+
+function pushReady() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+function installed() {
+  return matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+}
+
+async function setUpNotifications() {
+  const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (!pushReady()) {
+    notifyButton.hidden = !(iphone && !installed());
+    return;
+  }
+  if (Notification.permission === "granted") return turnOnNotifications(false);
+  notifyButton.hidden = Notification.permission === "denied";
+}
+
+async function turnOnNotifications(asked) {
+  if (!pushReady()) return showHint("Add OpenBro to your Home Screen first, then turn on notifications here");
+  try {
+    if (asked && (await Notification.requestPermission()) !== "granted") {
+      notifyButton.hidden = Notification.permission === "denied";
+      return showHint("Notifications are blocked. Allow them for OpenBro in Settings");
+    }
+    const registration = await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      const response = await fetch("/api/push/key");
+      if (!response.ok) return asked && showHint("Notifications aren't set up on the Mac yet");
+      const { publicKey } = await response.json();
+      subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+    }
+    const saved = await fetch("/api/push/subscription", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subscription: subscription.toJSON() }) });
+    if (!saved.ok) throw new Error(`subscription ${saved.status}`);
+    notifyButton.hidden = true;
+    if (asked) showHint("Notifications are on");
+  } catch (error) {
+    console.error("notifications", error);
+    if (asked) showHint("Couldn't turn on notifications, try again");
+  }
+}
+
+function keyBytes(base64url) {
+  const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+}
+
+async function clearNotifications() {
+  if (!("serviceWorker" in navigator)) return;
+  const registration = await navigator.serviceWorker.getRegistration().catch(() => null);
+  for (const notification of (await registration?.getNotifications().catch(() => [])) ?? []) notification.close();
+}
+
+async function openAt(id) {
+  for (let tries = 0; !stored.has(id) && hasOlder && tries < 20; tries++) await loadOlder(true);
+  const element = elements.get(`m${id}`);
+  if (!element?.isConnected) return;
+  element.scrollIntoView({ block: "center" });
+  element.classList.remove("flash");
+  void element.offsetWidth;
+  element.classList.add("flash");
 }
 
 function showSignin() {
@@ -205,8 +301,8 @@ async function refresh() {
   render();
 }
 
-async function loadOlder() {
-  if (!hasOlder || loadingOlder || stored.size === 0) return;
+async function loadOlder(force = false) {
+  if (!hasOlder || (loadingOlder && !force) || stored.size === 0) return;
   loadingOlder = true;
   olderNote.hidden = false;
   const first = Math.min(...stored.keys());

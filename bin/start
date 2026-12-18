@@ -4,7 +4,12 @@ cd "$(dirname "$0")/.."
 OPENBRO_HOST="$(tailscale ip -4)"
 OPENBRO_TOKEN="$(security find-generic-password -s openbro/token -w)"
 ELEVENLABS_API_KEY="$(security find-generic-password -s openbro/elevenlabs -w)"
-export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY
+OPENBRO_VAPID_PRIVATE="$(security find-generic-password -s openbro/vapid -w 2>/dev/null || true)"
+if [ -z "$OPENBRO_VAPID_PRIVATE" ]; then
+  OPENBRO_VAPID_PRIVATE="$(bun -e 'import { makeVapidKeys } from "./src/push.ts"; console.log(makeVapidKeys().privateKey)')"
+  security add-generic-password -s openbro/vapid -a openbro -w "$OPENBRO_VAPID_PRIVATE"
+fi
+export OPENBRO_HOST OPENBRO_TOKEN ELEVENLABS_API_KEY OPENBRO_VAPID_PRIVATE
 whisper-server -m models/ggml-large-v3-q5_0.bin --host 127.0.0.1 --port 7701 -l hi -sns \
   --prompt "मम्मी को call लगा, राहुल को WhatsApp कर, DBMS वाली PDF खोल दे, VTOP पे attendance बता।" >/dev/null 2>&1 &
 whisper=$!

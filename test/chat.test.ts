@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { createApp } from "../src/app";
 import { withoutEmoji } from "../src/chat";
 import { openStore, type Store } from "../src/store";
+import { makeVapidKeys } from "../src/push";
+import { createECDH } from "node:crypto";
 
 const token = "t".repeat(64);
 const HOST = "openbro.example";
 
-function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", speak = async () => new Response(wav(2), { headers: { "content-type": "audio/wav" } }), turnsPerMinute = 200 }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; speak?: (text: string) => Promise<Response>; turnsPerMinute?: number } = {}) {
+function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", speak = async () => new Response(wav(2), { headers: { "content-type": "audio/wav" } }), turnsPerMinute = 200, push }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; speak?: (text: string) => Promise<Response>; turnsPerMinute?: number; push?: typeof fetch } = {}) {
   const prompts: string[] = [];
   const files = mkdtempSync(join(tmpdir(), "openbro-files-"));
   const app = createApp({
@@ -19,6 +21,7 @@ function setup({ store = openStore(":memory:"), think = async (prompt: string) =
     turnsPerMinute,
     speak,
     hear,
+    ...(push ? { vapid: { ...makeVapidKeys(), subject: "https://openbro.example" }, pushFetch: push } : {}),
     think: async (prompt) => {
       prompts.push(prompt);
       return think(prompt);
@@ -547,4 +550,71 @@ test("the Mac can send me a file with the token, and nobody else can", async () 
   const { messages } = await (await handle(request("/api/messages", { session }))).json();
   expect(messages).toHaveLength(1);
   expect(messages[0]).toMatchObject({ author: "bro", kind: "pdf", body: "ye rahi PDF", status: "done", source: "mac", file: { name: "notes.pdf" } });
+});
+
+function pushService(status = 201) {
+  const sent: { url: string; headers: Record<string, string> }[] = [];
+  const fetcher = (async (url: string, init: RequestInit) => {
+    sent.push({ url, headers: init.headers as Record<string, string> });
+    return new Response(null, { status });
+  }) as unknown as typeof fetch;
+  return { sent, fetcher };
+}
+
+function browserSubscription(endpoint = "https://fcm.googleapis.com/fcm/send/abc") {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  return { endpoint, keys: { p256dh: ecdh.getPublicKey().toString("base64url"), auth: Buffer.alloc(16, 9).toString("base64url") } };
+}
+
+test("every reply is pushed to subscribed browsers unless the app is open in front of me", async () => {
+  const service = pushService();
+  const { app, handle, store } = setup({ push: service.fetcher });
+  const session = await signIn(handle);
+  const key = await (await handle(request("/api/push/key", { session }))).json();
+  expect(key.publicKey).toMatch(/^[\w-]{87}$/);
+  expect((await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription() } }))).status).toBe(204);
+  expect((await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription("https://evil.example/push") } }))).status).toBe(400);
+  expect((await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription() }, origin: "https://evil.example" }))).status).toBe(403);
+  expect(store.pushes()).toHaveLength(1);
+
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "pehla" } }));
+  await settle(app);
+  await Bun.sleep(20);
+  expect(service.sent.map((push) => push.url)).toEqual(["https://fcm.googleapis.com/fcm/send/abc"]);
+  expect(service.sent[0].headers["content-encoding"]).toBe("aes128gcm");
+
+  await handle(request("/api/presence", { method: "POST", session, body: { visible: true } }));
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "doosra" } }));
+  await settle(app);
+  await Bun.sleep(20);
+  expect(service.sent).toHaveLength(1);
+
+  await handle(request("/api/presence", { method: "POST", session, body: { visible: false } }));
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "teesra" } }));
+  await settle(app);
+  await Bun.sleep(20);
+  expect(service.sent).toHaveLength(2);
+});
+
+test("a subscription the push service says is gone is dropped, and push routes need a session", async () => {
+  const service = pushService(410);
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  const { app, handle, store } = setup({ push: service.fetcher });
+  expect((await handle(request("/api/push/key"))).status).toBe(401);
+  const session = await signIn(handle);
+  await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription() } }));
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "hello" } }));
+  await settle(app);
+  await Bun.sleep(20);
+  quiet.mockRestore();
+  expect(service.sent).toHaveLength(1);
+  expect(store.pushes()).toEqual([]);
+});
+
+test("without VAPID keys notifications are off and say so", async () => {
+  const { handle } = setup();
+  const session = await signIn(handle);
+  expect((await handle(request("/api/push/key", { session }))).status).toBe(503);
+  expect((await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription() } }))).status).toBe(503);
 });

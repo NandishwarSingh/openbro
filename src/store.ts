@@ -187,6 +187,17 @@ export function openStore(path: string) {
     since: (time: number) => since.all(time).map(toMessage),
     unfinished: () => unfinished.all().map(toMessage),
 
+    savePush(subscription: { endpoint: string; p256dh: string; auth: string }) {
+      db.query("INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, failures = 0").run(subscription.endpoint, subscription.p256dh, subscription.auth, Date.now());
+    },
+    pushes: () => db.query<{ endpoint: string; p256dh: string; auth: string }, []>("SELECT endpoint, p256dh, auth FROM push_subscriptions").all(),
+    dropPush: (endpoint: string) => void db.query("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint),
+    pushed(endpoint: string, ok: boolean) {
+      if (ok) db.query("UPDATE push_subscriptions SET sent_at = ?, failures = 0 WHERE endpoint = ?").run(Date.now(), endpoint);
+      else db.query("UPDATE push_subscriptions SET failures = failures + 1 WHERE endpoint = ?").run(endpoint);
+      db.query("DELETE FROM push_subscriptions WHERE failures >= 10").run();
+    },
+
     newSession() {
       const secret = randomBytes(32).toString("base64url");
       const now = Date.now();

@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "./app";
+import { createECDH } from "node:crypto";
 import { createBrain } from "./brain";
 import { createScribe, createWhisper, withBackup } from "./hearing";
 import { openStore } from "./store";
@@ -21,6 +22,16 @@ const store = openStore(join(dataDir, "openbro.db"));
 const files = join(dataDir, "files");
 mkdirSync(files, { recursive: true });
 
+const vapidPrivate = process.env.OPENBRO_VAPID_PRIVATE;
+const vapid = vapidPrivate
+  ? (() => {
+      const ecdh = createECDH("prime256v1");
+      ecdh.setPrivateKey(Buffer.from(vapidPrivate, "base64url"));
+      return { privateKey: vapidPrivate, publicKey: ecdh.getPublicKey().toString("base64url"), subject: process.env.OPENBRO_VAPID_SUBJECT ?? "https://openbro.nandishwarsingh.com" };
+    })()
+  : undefined;
+if (!vapid) console.log("notifications are off: OPENBRO_VAPID_PRIVATE is not set");
+
 const elevenLabsKey = required("ELEVENLABS_API_KEY");
 const brain = createBrain({ model: process.env.OPENBRO_BRAIN_MODEL ?? "claude-opus-5-5", effort: process.env.OPENBRO_BRAIN_EFFORT ?? "low" });
 const app = createApp({
@@ -30,6 +41,7 @@ const app = createApp({
   think: brain.think,
   store,
   files,
+  vapid,
   turnsPerMinute: 60,
   recordings,
 });
