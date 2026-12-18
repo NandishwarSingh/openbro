@@ -1125,3 +1125,82 @@ header {
 #wake-error {
   color: var(--danger);
 }
+
+.draft {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.draft-to {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.draft-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.draft-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.draft-actions button {
+  padding: 7px 12px;
+  border-radius: var(--radius);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.draft-send {
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.draft-cancel {
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+}
+
+.draft-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.draft-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.draft-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.draft-sent .draft-state::before {
+  background: var(--ok);
+}
+
+.draft-failed .draft-state {
+  color: var(--danger);
+}
+
+.draft-failed .draft-state::before {
+  background: var(--danger);
+}

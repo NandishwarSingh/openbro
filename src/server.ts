@@ -2,10 +2,11 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "./app";
 import { createECDH } from "node:crypto";
-import { createBrain } from "./brain";
+import { createBrain, systemPrompt } from "./brain";
 import { createScribe, createWhisper, withBackup } from "./hearing";
 import { readOrigins } from "./passkeys";
 import { openStore } from "./store";
+import { createWhatsApp } from "./whatsapp";
 import { createVoice } from "./voice";
 
 function required(name: string) {
@@ -34,7 +35,8 @@ const vapid = vapidPrivate
 if (!vapid) console.log("notifications are off: OPENBRO_VAPID_PRIVATE is not set");
 
 const elevenLabsKey = required("ELEVENLABS_API_KEY");
-const brain = createBrain({ model: process.env.OPENBRO_BRAIN_MODEL ?? "claude-opus-5-5", effort: process.env.OPENBRO_BRAIN_EFFORT ?? "low" });
+const sendOn = process.env.OPENBRO_WHATSAPP_SEND === "on";
+const brain = createBrain({ model: process.env.OPENBRO_BRAIN_MODEL ?? "claude-opus-5-5", effort: process.env.OPENBRO_BRAIN_EFFORT ?? "low", system: systemPrompt({ whatsapp: sendOn }) });
 const app = createApp({
   token: required("OPENBRO_TOKEN"),
   speak: createVoice(elevenLabsKey),
@@ -44,6 +46,7 @@ const app = createApp({
   files,
   origins: readOrigins(process.env.OPENBRO_ORIGINS ?? "https://openbro.nandishwarsingh.com,http://localhost:7700"),
   vapid,
+  whatsapp: sendOn ? createWhatsApp() : null,
   turnsPerMinute: 60,
   recordings,
 });

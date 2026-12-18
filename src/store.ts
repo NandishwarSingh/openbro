@@ -28,6 +28,9 @@ export type StoredFile = FileInfo & { stored: string; preview: string | null; te
 
 export type NewFile = { id: string; kind: string; type: string; name?: string; stored: string; size: number; duration?: number | null; peaks?: number[] | null; width?: number | null; height?: number | null; preview?: string | null; text?: string | null };
 
+export type DraftStatus = "pending" | "sending" | "sent" | "failed" | "cancelled";
+export type Draft = { id: number; messageId: number; to: string; jid: string; phone: string; text: string; status: DraftStatus; error: string | null; sentAt: number | null; createdAt: number };
+
 export type Message = {
   id: number;
   clientId: string | null;
@@ -40,6 +43,7 @@ export type Message = {
   createdAt: number;
   updatedAt: number;
   file: FileInfo | null;
+  draft: { id: number; to: string; text: string; status: DraftStatus; error: string | null; sentAt: number | null } | null;
 };
 
 type FileRow = {
@@ -79,6 +83,12 @@ type Row = {
   f_width: number | null;
   f_height: number | null;
   f_preview: string | null;
+  d_id: number | null;
+  d_to: string | null;
+  d_text: string | null;
+  d_status: DraftStatus | null;
+  d_error: string | null;
+  d_sent: number | null;
 };
 
 const peaksOf = (value: string | null) => (value ? value.split(",").map(Number) : null);
@@ -127,9 +137,10 @@ const toMessage = (row: Row): Message => ({
         previewUrl: row.f_preview ? `/api/files/${row.f_id}/preview` : null,
       }
     : null,
+  draft: row.d_id ? { id: row.d_id, to: row.d_to!, text: row.d_text!, status: row.d_status!, error: row.d_error, sentAt: row.d_sent } : null,
 });
 
-const SELECT = "SELECT m.*, f.id AS f_id, f.kind AS f_kind, f.type AS f_type, f.name AS f_name, f.size AS f_size, f.duration AS f_duration, f.peaks AS f_peaks, f.width AS f_width, f.height AS f_height, f.preview AS f_preview FROM messages m LEFT JOIN files f ON f.message_id = m.id";
+const SELECT = "SELECT m.*, f.id AS f_id, f.kind AS f_kind, f.type AS f_type, f.name AS f_name, f.size AS f_size, f.duration AS f_duration, f.peaks AS f_peaks, f.width AS f_width, f.height AS f_height, f.preview AS f_preview, d.id AS d_id, d.chat_name AS d_to, d.text AS d_text, d.status AS d_status, d.error AS d_error, d.sent_at AS d_sent FROM messages m LEFT JOIN files f ON f.message_id = m.id LEFT JOIN drafts d ON d.message_id = m.id";
 
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
@@ -186,6 +197,30 @@ export function openStore(path: string) {
     page: (limit: number, before?: number) => (before ? older.all(before, limit) : latest.all(limit)).map(toMessage),
     since: (time: number) => since.all(time).map(toMessage),
     unfinished: () => unfinished.all().map(toMessage),
+
+    addDraft(messageId: number, chat: { name: string; jid: string; phone: string }, text: string) {
+      const now = Date.now();
+      db.query("INSERT INTO drafts (message_id, chat_name, chat_jid, phone, text, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)").run(messageId, chat.name, chat.jid, chat.phone, text, now, now);
+      return reload({ id: messageId })!;
+    },
+    draft(id: number) {
+      const row = db.query<{ id: number; message_id: number; chat_name: string; chat_jid: string; phone: string; text: string; status: DraftStatus; error: string | null; sent_at: number | null; created_at: number }, [number]>("SELECT * FROM drafts WHERE id = ?").get(id);
+      return row ? ({ id: row.id, messageId: row.message_id, to: row.chat_name, jid: row.chat_jid, phone: row.phone, text: row.text, status: row.status, error: row.error, sentAt: row.sent_at, createdAt: row.created_at } satisfies Draft) : null;
+    },
+    pendingDraft(maxAge: number) {
+      const row = db.query<{ id: number }, [number]>("SELECT id FROM drafts WHERE status = 'pending' AND created_at >= ? ORDER BY id DESC LIMIT 1").get(Date.now() - maxAge);
+      return row ? this.draft(row.id) : null;
+    },
+    claimDraft(id: number, maxAge: number) {
+      const now = Date.now();
+      return Boolean(db.query("UPDATE drafts SET status = 'sending', updated_at = ? WHERE id = ? AND status = 'pending' AND created_at >= ? RETURNING id").get(now, id, now - maxAge));
+    },
+    setDraft(id: number, status: DraftStatus, fields: { error?: string | null; sentAt?: number | null } = {}) {
+      const now = Date.now();
+      const row = db.query<{ message_id: number }, [DraftStatus, string | null, number | null, number, number]>("UPDATE drafts SET status = ?, error = ?, sent_at = ?, updated_at = ? WHERE id = ? RETURNING message_id").get(status, fields.error ?? null, fields.sentAt ?? null, now, id);
+      if (!row) return null;
+      return reload(db.query<{ id: number }, [number, number]>("UPDATE messages SET updated_at = MAX(?, updated_at + 1) WHERE id = ? RETURNING id").get(now, row.message_id));
+    },
 
     savePush(subscription: { endpoint: string; p256dh: string; auth: string }) {
       db.query("INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, failures = 0").run(subscription.endpoint, subscription.p256dh, subscription.auth, Date.now());

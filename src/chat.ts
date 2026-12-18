@@ -2,15 +2,18 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { blocks, prepare, sniff, type Block, type Kind } from "./attachments";
-import type { Think } from "./brain";
+import { parseAnswer, type Think } from "./brain";
 import { cleanTranscript, type Speak } from "./conversation";
 import type { Hear } from "./hearing";
 import { audioShape, readWav, toAac } from "./media";
-import type { Message, Store } from "./store";
+import type { Draft, Message, Store } from "./store";
+import type { WhatsApp } from "./whatsapp";
 
 const HISTORY_MESSAGES = 40;
 const HISTORY_WINDOW = 24 * 3_600_000;
 const FOLLOW_UP_WINDOW = 10 * 60_000;
+const DRAFT_TTL = 15 * 60_000;
+const SEND_INTENT = /bhej|send|msg|message|whats ?app|reply|bol\b|bolo|bata de|keh|kah|text kar|भेज|मैसेज|बोल|कह|बता दे|जवाब/i;
 const MAX_TEXT_LENGTH = 4000;
 const MAX_VOICE_SECONDS = 125;
 const NOTHING_HEARD = "Kuch sunai nahi diya bhai, phir se bhej.";
@@ -20,7 +23,7 @@ const NAMES: Record<string, string> = { image: "photo", video: "video", pdf: "PD
 
 const newId = () => randomBytes(12).toString("base64url");
 
-export function createChat({ store, think, hear, speak, files }: { store: Store; think: Think; hear: Hear; speak: Speak; files: string }) {
+export function createChat({ store, think, hear, speak, files, whatsapp = null }: { store: Store; think: Think; hear: Hear; speak: Speak; files: string; whatsapp?: WhatsApp | null }) {
   const listeners = new Set<(message: Message) => void>();
   const queue: number[] = [];
   let working = false;
@@ -69,8 +72,14 @@ export function createChat({ store, think, hear, speak, files }: { store: Store;
     return out;
   }
 
+  function whatsappList(mine: Message) {
+    if (!whatsapp?.available() || !SEND_INTENT.test(mine.body)) return "";
+    const chats = whatsapp.recentChats(25).map((chat) => chat.name);
+    return chats.length ? `\nWhatsApp chats you can message, most recent first: ${chats.join(", ")}.\n` : "";
+  }
+
   async function prompt(mine: Message): Promise<string | Block[]> {
-    const text = `${context(mine)}\n${instruction(mine)}\nMe now: ${mine.body || "(no message)"}`;
+    const text = `${context(mine)}${whatsappList(mine)}\n${instruction(mine)}\nMe now: ${mine.body || "(no message)"}`;
     let shown = ATTACHMENTS.has(mine.kind) ? mine : null;
     if (!shown) {
       const last = store.since(Date.now() - FOLLOW_UP_WINDOW).filter((message) => message.author === "me" && message.id < mine.id).at(-1);
@@ -102,9 +111,30 @@ export function createChat({ store, think, hear, speak, files }: { store: Store;
         }
         emit(store.setStatus(mine.id, "heard"));
         emit(store.setStatus(mine.id, "working"));
-        const said = withoutEmoji(await think(await prompt(mine)));
+        const pending = mine.kind === "text" || mine.kind === "voice" ? store.pendingDraft(DRAFT_TTL) : null;
+        if (pending && isConfirm(mine.body)) {
+          const result = await sendDraft(pending);
+          const said = result.ok ? (mine.kind === "voice" ? `भेज दिया, ${pending.to} को।` : `Bhej diya ${pending.to} ko.`) : `${pending.to} ko nahi gaya: ${result.error}`;
+          emit(mine.kind === "voice" ? await voiceReply(mine, said) : store.addMessage({ author: "bro", body: said, replyTo: mine.id, status: "done", source: mine.source }));
+          emit(store.setStatus(mine.id, "done"));
+          continue;
+        }
+        if (pending) emit(store.setDraft(pending.id, "cancelled"));
+        const answer = parseAnswer(await think(await prompt(mine)));
+        let said = withoutEmoji(answer.reply);
+        let draft: { chat: { name: string; jid: string; phone: string }; text: string } | null = null;
+        if (answer.send && whatsapp?.available()) {
+          const found = whatsapp.findChat(answer.send.to);
+          if ("chat" in found && answer.send.text) draft = { chat: found.chat, text: withoutEmoji(answer.send.text) || answer.send.text };
+          else if ("choices" in found) said = `${said}\n\nWhatsApp pe kaunsa: ${found.choices.join(", ")}?`.trim();
+          else said = `${said}\n\nWhatsApp pe "${answer.send.to}" naam ka chat nahi mila.`.trim();
+        } else if (answer.send) {
+          said = `${said}\n\nWhatsApp is Mac pe linked nahi hai, abhi bhej nahi sakta.`.trim();
+        }
+        if (!said && draft) said = `${draft.chat.name} ko ye bhejun? "haan bhej" bol.`;
         if (!said) throw new Error("empty answer");
-        emit(mine.kind === "voice" ? await voiceReply(mine, said) : store.addMessage({ author: "bro", body: said, replyTo: mine.id, status: "done", source: mine.source }));
+        const reply = mine.kind === "voice" ? await voiceReply(mine, said) : store.addMessage({ author: "bro", body: said, replyTo: mine.id, status: "done", source: mine.source });
+        emit(draft ? store.addDraft(reply.id, draft.chat, draft.text) : reply);
         emit(store.setStatus(mine.id, "done"));
       } catch (error) {
         console.error("chat", error instanceof Error ? error.message : error);
@@ -156,6 +186,26 @@ export function createChat({ store, think, hear, speak, files }: { store: Store;
       paths: [path, prepared.preview].filter(Boolean) as string[],
       file: { id, kind: sniffed.kind, type: sniffed.type, name: cleanName(name, sniffed.ext), stored, size: bytes.length, duration: prepared.duration, width: prepared.width, height: prepared.height, preview: prepared.preview ? `${id}.preview.jpg` : null },
     };
+  }
+
+  async function sendDraft(draft: Draft) {
+    if (!store.claimDraft(draft.id, DRAFT_TTL)) return { ok: false, error: "ye draft purana ho gaya ya pehle hi handle ho gaya" };
+    emit(store.setDraft(draft.id, "sending"));
+    if (!whatsapp?.available()) {
+      emit(store.setDraft(draft.id, "failed", { error: "WhatsApp isn't linked on the Mac" }));
+      return { ok: false, error: "WhatsApp Mac pe linked nahi hai" };
+    }
+    try {
+      const { at } = await whatsapp.send({ name: draft.to, jid: draft.jid, phone: draft.phone }, draft.text);
+      emit(store.setDraft(draft.id, "sent", { sentAt: at }));
+      console.log(JSON.stringify({ at: new Date().toISOString(), whatsapp: "sent", draft: draft.id }));
+      return { ok: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      emit(store.setDraft(draft.id, "failed", { error: message }));
+      console.error("whatsapp send", message);
+      return { ok: false, error: message };
+    }
   }
 
   function enqueue(id: number) {
@@ -230,6 +280,18 @@ export function createChat({ store, think, hear, speak, files }: { store: Store;
       const file = store.file(id);
       return file ? { ...file, path: join(files, file.stored), previewPath: file.preview ? join(files, file.preview) : null } : null;
     },
+    async confirmDraft(id: number) {
+      const draft = store.draft(id);
+      if (!draft || draft.status !== "pending") return null;
+      return sendDraft(draft);
+    },
+    cancelDraft(id: number) {
+      const draft = store.draft(id);
+      if (!draft || draft.status !== "pending") return null;
+      const message = store.setDraft(id, "cancelled");
+      emit(message);
+      return message;
+    },
     retry(id: number) {
       const mine = store.message(id);
       if (!mine || mine.author !== "me" || mine.status !== "failed") return null;
@@ -279,4 +341,9 @@ export function readPeaks(value: unknown) {
   if (typeof value !== "string" || value.length > 400) return null;
   const peaks = value.split(",").map(Number);
   return peaks.length >= 1 && peaks.length <= 64 && peaks.every((peak) => Number.isInteger(peak) && peak >= 0 && peak <= 100) ? peaks : null;
+}
+
+export function isConfirm(text: string) {
+  const plain = text.toLowerCase().normalize("NFC").replace(/[.,!?।"'“”‘’]/g, " ").replace(/\s+/g, " ").trim();
+  return /^(?:(?:haan|haa|ha|han|hn|yes|ok|okay|ji|हाँ|हां|हा|जी)\s+)*(?:bhej|bhejo|bhejdo|bhejde|send|भेज|भेजो|भेजदो)(?:\s+(?:de|do|dena|di|it|now|abhi|दे|दो|देना|दीजिए|दिजिए|अभी))*$/u.test(plain);
 }

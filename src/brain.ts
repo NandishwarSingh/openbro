@@ -12,7 +12,7 @@ const SPARE_MAX_AGE = 10 * 60_000;
 const ANSWER_TIMEOUT = 20_000;
 const LOOK_TIMEOUT = 90_000;
 
-export const SYSTEM_PROMPT = `You are OpenBro, the user's personal assistant. You live on their Mac. They talk to you through a chat on their phone, by typing or with voice notes, and out loud at the laptop.
+const BASE_PROMPT = `You are OpenBro, the user's personal assistant. You live on their Mac. They talk to you through a chat on their phone, by typing or with voice notes, and out loud at the laptop.
 
 Talk like a friend: casual, short and warm. Match their language and script: Hindi, English or a mix, written the way they write it. Keep it to one to three short sentences unless they ask for detail or the answer really needs more. Plain text only: no markdown, headings, tables, bold or emojis. In chat, line breaks and simple numbered lines are fine.
 
@@ -23,6 +23,16 @@ Voice notes and speech reach you through speech recognition, so they can be cut 
 You can't act on the Mac yet: no files, apps, notes, reminders, messages or VTOP. If asked, say in a few words that you can't do that yet. If you don't know something live, like the weather or news, say so instead of guessing.
 
 Put your reply inside <reply></reply> tags. Only what is inside the tags reaches the user, so never write notes to yourself, plans or remarks about the question there.`;
+
+const WHATSAPP_PROMPT = `You can send WhatsApp messages for the user, one at a time, only when they ask you to. Put the message after your reply as <send to="exact chat name">the message</send>, using a name from the WhatsApp chat list you are given. Write the message the way the user would write it to that person, in their style. Nothing is sent until the user says "haan bhej", so in your reply show what you'll send and ask them to say "haan bhej". If you aren't sure who they mean, ask instead of guessing. A <send> tag goes after the </reply>.
+
+Apart from WhatsApp messages you can't act on the Mac yet: no files, apps, notes, reminders or VTOP.`;
+
+export function systemPrompt({ whatsapp = false }: { whatsapp?: boolean } = {}) {
+  return whatsapp ? BASE_PROMPT.replace("You can't act on the Mac yet: no files, apps, notes, reminders, messages or VTOP.", WHATSAPP_PROMPT) : BASE_PROMPT;
+}
+
+export const SYSTEM_PROMPT = systemPrompt();
 
 export function createBrain({ command = ["claude"], model, effort, system = SYSTEM_PROMPT }: { command?: string[]; model: string; effort: string; system?: string }) {
   const cwd = join(tmpdir(), "openbro-brain");
@@ -75,7 +85,7 @@ export function createBrain({ command = ["claude"], model, effort, system = SYST
       for await (const event of events(mind.stdout)) {
         if (event.type !== "result") continue;
         if (event.is_error || typeof event.result !== "string" || !event.result.trim()) throw new Error(`brain ${event.subtype ?? "failed"}`);
-        return replyOf(event.result);
+        return event.result.trim();
       }
       throw new Error(signal?.aborted ? "brain stopped" : "brain ended without an answer");
     } finally {
@@ -103,6 +113,12 @@ async function* events(stream: ReadableStream<Uint8Array>) {
       } catch {}
     }
   }
+}
+
+export function parseAnswer(text: string) {
+  const send = [...text.matchAll(/<send\s+to="([^"]{1,80})"\s*>([\s\S]*?)<\/send>/g)].at(-1);
+  const rest = text.replace(/<send\s[\s\S]*?<\/send>/g, "");
+  return { reply: replyOf(rest), send: send ? { to: send[1].trim(), text: send[2].trim() } : null };
 }
 
 export function replyOf(text: string) {

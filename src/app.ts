@@ -11,6 +11,7 @@ import { createCeremonies, type Origin } from "./passkeys";
 import { readSubscription, sendPush, type Vapid } from "./push";
 import type { Hear } from "./hearing";
 import type { Message, Store } from "./store";
+import type { WhatsApp } from "./whatsapp";
 import { createTalk, newTalk } from "./talk";
 
 const MAX_TEXT_LENGTH = 2000;
@@ -41,10 +42,10 @@ PAGES["/"] = "index.html";
 PAGES["/wake"] = "wake.html";
 PAGES["/wake.js"] = "wake.js";
 
-export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch, wake = join(files, "..", "wake") }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch; wake?: string }) {
+export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch, wake = join(files, "..", "wake"), whatsapp = null }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch; wake?: string; whatsapp?: WhatsApp | null }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
-  const chat = createChat({ store, think, hear, speak, files });
+  const chat = createChat({ store, think, hear, speak, files, whatsapp });
   const ceremonies = createCeremonies({ origins });
   let windowStart = 0;
   let turnsInWindow = 0;
@@ -350,6 +351,13 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
     if (pathname === "/api/files") return method === "POST" ? sendFile(request) : text("Method not allowed", 405);
     const file = pathname.match(/^\/api\/files\/([^/]+?)(\/preview)?$/);
     if (file) return method === "GET" || method === "HEAD" ? serveFile(request, file[1], Boolean(file[2])) : text("Method not allowed", 405);
+    const draft = pathname.match(/^\/api\/drafts\/(\d+)\/(send|cancel)$/);
+    if (draft) {
+      if (method !== "POST") return text("Method not allowed", 405);
+      if (!sameOrigin(request)) return text("Forbidden", 403);
+      if (draft[2] === "cancel") return chat.cancelDraft(Number(draft[1])) ? new Response(null, { status: 204 }) : text("Nothing to cancel", 404);
+      return chat.confirmDraft(Number(draft[1])).then((result) => (result ? json(result, result.ok ? 200 : 502) : text("Nothing to send", 404)));
+    }
     const retry = pathname.match(/^\/api\/messages\/(\d+)\/retry$/);
     if (retry) return method === "POST" ? retryMessage(request, Number(retry[1])) : text("Method not allowed", 405);
     if (pathname === "/api/events") return method === "GET" ? events(request) : text("Method not allowed", 405);

@@ -1,3 +1,4 @@
 models/
 recordings/
 data/
+.venv/

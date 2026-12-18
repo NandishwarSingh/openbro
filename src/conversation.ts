@@ -1,4 +1,4 @@
-import type { Think } from "./brain";
+import { replyOf, type Think } from "./brain";
 
 export type Speak = (text: string) => Promise<Response>;
 
@@ -22,7 +22,7 @@ export function createConversation({ speak, think }: { speak: Speak; think: Thin
       const started = performance.now();
       let said: string;
       try {
-        said = await think(prompt(heard), signal);
+        said = replyOf(await think(prompt(heard), signal));
       } catch (error) {
         if (signal?.aborted) throw error;
         console.error("brain", error instanceof Error ? error.message : error);

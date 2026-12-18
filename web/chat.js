@@ -779,7 +779,7 @@ function render({ stick = false } = {}) {
     }
     const gap = !previous || previous.author !== item.author || item.createdAt - previous.createdAt > GROUP_GAP;
     const quoted = item.replyTo ? stored.get(item.replyTo) : null;
-    const signature = `${item.status}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}|${item.file?.url ?? ""}|${quoted ? `${quoted.id}:${quoted.body.length}` : ""}`;
+    const signature = `${item.status}|${item.draft?.status ?? ""}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}|${item.file?.url ?? ""}|${quoted ? `${quoted.id}:${quoted.body.length}` : ""}`;
     let element = elements.get(item.key);
     if (!element || element.dataset.signature !== signature) {
       const fresh = item.thinking ? thinkingElement() : messageElement(item);
@@ -851,6 +851,7 @@ function messageElement(item) {
   meta.append(time);
   if (item.author === "me") meta.append(mark(item.status));
   bubble.append(body, meta);
+  if (item.draft) bubble.append(draftCard(item.draft));
   li.append(bubble);
   if (item.status === "unsent" || item.status === "failed") {
     const button = document.createElement("button");
@@ -972,6 +973,44 @@ function bytes(size) {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
   return `${(size / 1024 / 1024).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function draftCard(draft) {
+  const card = document.createElement("div");
+  card.className = `draft draft-${draft.status}`;
+  const to = document.createElement("span");
+  to.className = "draft-to";
+  to.textContent = `WhatsApp to ${draft.to}`;
+  const text = document.createElement("p");
+  text.className = "draft-text";
+  text.textContent = draft.text;
+  card.append(to, text);
+  if (draft.status === "pending") {
+    const actions = document.createElement("div");
+    actions.className = "draft-actions";
+    const send = Object.assign(document.createElement("button"), { type: "button", className: "draft-send", textContent: "Haan bhej" });
+    const cancel = Object.assign(document.createElement("button"), { type: "button", className: "draft-cancel", textContent: "Cancel" });
+    send.addEventListener("click", () => draftAction(draft.id, "send", send, cancel));
+    cancel.addEventListener("click", () => draftAction(draft.id, "cancel", send, cancel));
+    actions.append(send, cancel);
+    card.append(actions);
+  } else {
+    const state = document.createElement("span");
+    state.className = "draft-state";
+    state.textContent = { sending: "Sending", sent: `Sent ${draft.sentAt ? clock(draft.sentAt) : ""}`.trim(), cancelled: "Cancelled", failed: `Didn't send: ${draft.error ?? "unknown error"}` }[draft.status] ?? draft.status;
+    card.append(state);
+  }
+  return card;
+}
+
+async function draftAction(id, action, ...buttons) {
+  for (const button of buttons) button.disabled = true;
+  const response = await fetch(`/api/drafts/${id}/${action}`, { method: "POST" }).catch(() => null);
+  if (response?.status === 401) return showSignin(true);
+  if (!response || (!response.ok && response.status !== 502)) {
+    for (const button of buttons) button.disabled = false;
+    showHint(action === "send" ? "Couldn't send it, try again" : "Couldn't cancel it");
+  }
 }
 
 function voicePlayer(item) {
