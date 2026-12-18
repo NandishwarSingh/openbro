@@ -2,3 +2,4 @@ models/
 recordings/
 data/
 .venv/
+node_modules/

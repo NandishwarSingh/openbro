@@ -34,6 +34,17 @@ const TYPES: Record<string, string> = {
   webmanifest: "application/manifest+json",
   png: "image/png",
   woff2: "font/woff2",
+  mjs: "text/javascript; charset=utf-8",
+  wasm: "application/wasm",
+  onnx: "application/octet-stream",
+};
+const ROOT_DIR = join(import.meta.dir, "..");
+const VENDOR: Record<string, string> = {
+  "/vendor/ort.wasm.min.mjs": "node_modules/onnxruntime-web/dist/ort.wasm.min.mjs",
+  "/vendor/ort-wasm-simd-threaded.mjs": "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs",
+  "/vendor/ort-wasm-simd-threaded.wasm": "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
+  "/wake-models/melspectrogram.onnx": "models/openwakeword/melspectrogram.onnx",
+  "/wake-models/embedding_model.onnx": "models/openwakeword/embedding_model.onnx",
 };
 const PAGES: Record<string, string> = Object.fromEntries(
   ["chat.js", "sw.js", "icons.js", "recorder.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
@@ -41,6 +52,8 @@ const PAGES: Record<string, string> = Object.fromEntries(
 PAGES["/"] = "index.html";
 PAGES["/wake"] = "wake.html";
 PAGES["/wake.js"] = "wake.js";
+PAGES["/listen.js"] = "listen.js";
+PAGES["/wakeword.js"] = "wakeword.js";
 
 export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch, wake = join(files, "..", "wake"), whatsapp = null }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch; wake?: string; whatsapp?: WhatsApp | null }) {
   const expected = new TextEncoder().encode(token);
@@ -271,8 +284,8 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
         return [];
       }
     };
-    const roomSeconds = list("room").reduce((total, name) => total + Number(name.split("-")[1]?.replace(".wav", "") || 0), 0);
-    return { phrase: list("phrase").length, roomSeconds: Math.round(roomSeconds) };
+    const seconds = (kind: string) => Math.round(list(kind).reduce((total, name) => total + Number(name.split("-")[1]?.replace(".wav", "") || 0), 0));
+    return { phrase: list("phrase").length, roomSeconds: seconds("room"), test: list("test").length, roomtestSeconds: seconds("roomtest") };
   }
 
   async function wakeSample(request: Request) {
@@ -284,12 +297,13 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
     const form = await request.formData().catch(() => null);
     const kind = form?.get("kind");
     const audio = form?.get("audio");
-    if ((kind !== "phrase" && kind !== "room") || !(audio instanceof Blob) || audio.size > 8 * 1024 * 1024) return text("Send a phrase or room recording", 400);
+    if (!["phrase", "room", "test", "roomtest"].includes(String(kind)) || !(audio instanceof Blob) || audio.size > 8 * 1024 * 1024) return text("Send a phrase or room recording", 400);
     const bytes = new Uint8Array(await audio.arrayBuffer());
     const info = readWav(bytes);
-    if (!info || info.seconds < 0.5 || info.seconds > (kind === "phrase" ? 5 : 70)) return text("Send a mono 16-bit WAV of the right length", 400);
-    mkdirSync(join(wake, kind), { recursive: true });
-    await Bun.write(join(wake, kind, `${Date.now()}-${Math.round(info.seconds)}.wav`), bytes);
+    const short = kind === "phrase" || kind === "test";
+    if (!info || info.seconds < 0.5 || info.seconds > (short ? 5 : 70)) return text("Send a mono 16-bit WAV of the right length", 400);
+    mkdirSync(join(wake, String(kind)), { recursive: true });
+    await Bun.write(join(wake, String(kind), `${Date.now()}-${Math.round(info.seconds)}.wav`), bytes);
     return json(wakeCounts(), 201);
   }
 
@@ -365,6 +379,11 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
     if (pathname === "/api/push/subscription") return method === "POST" || method === "DELETE" ? subscribePush(request) : text("Method not allowed", 405);
     if (pathname === "/api/presence") return method === "POST" ? presence(request) : text("Method not allowed", 405);
     if (pathname === "/api/wake/samples") return wakeSample(request);
+    if (pathname === "/api/wake/model") {
+      if (method !== "GET") return text("Method not allowed", 405);
+      const model = Bun.file(join(wake, "model.json"));
+      return model.size > 0 ? new Response(model, { headers: { "content-type": "application/json", "cache-control": "no-store" } }) : text("No wake word model yet", 404);
+    }
     return text("Not found", 404);
   }
 
@@ -377,6 +396,11 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
       const type = TYPES[page.split(".").pop()!];
       const cache = page.startsWith("fonts/") ? "public, max-age=31536000, immutable" : "no-cache";
       return new Response(Bun.file(join(WEB_DIR, page)), { headers: { "content-type": type, ...pageHeaders(host), "cache-control": cache } });
+    }
+    const vendored = VENDOR[pathname];
+    if (vendored) {
+      if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
+      return new Response(Bun.file(join(ROOT_DIR, vendored)), { headers: { "content-type": TYPES[vendored.split(".").pop()!], "cache-control": "public, max-age=604800", "x-content-type-options": "nosniff" } });
     }
     if (pathname.startsWith("/api/")) return api(request, pathname);
     if (pathname === "/talk") {
@@ -436,7 +460,7 @@ function sessionCookie(request: Request, secret: string, maxAge: number) {
 function pageHeaders(host: string) {
   const socket = /^[\w.-]+(:\d+)?$/.test(host) ? ` wss://${host} ws://${host}` : "";
   return {
-    "content-security-policy": `default-src 'self'; connect-src 'self'${socket}; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+    "content-security-policy": `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'${socket}; img-src 'self' blob: data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
   };

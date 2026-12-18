@@ -618,8 +618,9 @@ test("wake word recordings are saved by kind and counted", async () => {
     return handle(new Request(`http://${HOST}/api/wake/samples`, { method: "POST", headers: { host: HOST, origin: `https://${HOST}`, cookie }, body: form }));
   };
   expect((await sample("phrase", 2, "openbro_session=nope")).status).toBe(401);
-  expect(await (await sample("phrase", 2)).json()).toEqual({ phrase: 1, roomSeconds: 0 });
-  expect(await (await sample("room", 60)).json()).toEqual({ phrase: 1, roomSeconds: 60 });
+  expect(await (await sample("phrase", 2)).json()).toEqual({ phrase: 1, roomSeconds: 0, test: 0, roomtestSeconds: 0 });
+  expect(await (await sample("room", 60)).json()).toEqual({ phrase: 1, roomSeconds: 60, test: 0, roomtestSeconds: 0 });
+  expect(await (await sample("test", 2)).json()).toEqual({ phrase: 1, roomSeconds: 60, test: 1, roomtestSeconds: 0 });
   expect((await sample("phrase", 8)).status).toBe(400);
   expect((await sample("other", 2)).status).toBe(400);
   expect(readdirSync(join(wake, "phrase"))).toHaveLength(1);

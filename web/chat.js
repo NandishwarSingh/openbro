@@ -46,6 +46,9 @@ const viewerClose = $("viewer-close");
 const presence = $("presence");
 const presenceText = $("presence-text");
 const notifyButton = $("notify");
+const listenButton = $("listen");
+const listenText = $("listen-text");
+const WAKE_KEY = "openbro.wake";
 
 const touch = matchMedia("(pointer: coarse)").matches;
 const laptop = matchMedia("(pointer: fine)").matches && !/iPhone|iPad|iPod|Android/.test(navigator.userAgent);
@@ -66,6 +69,8 @@ let openTarget = Number(new URLSearchParams(location.search).get("m")) || 0;
 let lastHeard = Date.now();
 const speakBack = new Set();
 const played = new Set();
+let listener = null;
+let resumeTimer = 0;
 let recheckTimer = 0;
 
 sendButton.append(icon("send"));
@@ -82,6 +87,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 notifyButton.addEventListener("click", () => turnOnNotifications(true));
+listenButton.addEventListener("click", () => (listener ? stopWake() : startWake()));
 viewerClose.append(icon("close"));
 jump.append(icon("down"));
 fitToViewport();
@@ -205,7 +211,10 @@ recordButton.addEventListener("pointermove", moveHold);
 recordButton.addEventListener("pointerup", (event) => endHold(event, false));
 recordButton.addEventListener("pointercancel", (event) => endHold(event, true));
 
-player.addEventListener("ended", () => setPlaying(null));
+player.addEventListener("ended", () => {
+  setPlaying(null);
+  if (listener) setTimeout(resumeWake, 300);
+});
 player.addEventListener("pause", () => paintPlayer());
 player.addEventListener("play", () => paintPlayer());
 
@@ -260,6 +269,10 @@ async function start() {
   connect();
   reportPresence();
   setUpNotifications();
+  if (laptop) {
+    listenButton.hidden = false;
+    if (localStorage.getItem(WAKE_KEY) === "on" && !listener) startWake();
+  }
   if (openTarget) {
     const target = openTarget;
     openTarget = 0;
@@ -296,6 +309,49 @@ setInterval(async () => {
   if (!(await reach("/api/session"))) asleep();
   else lastHeard = Date.now();
 }, 5000);
+
+const WAKE_STATES = { listening: "Listening for OpenBro", heard: "Talk now", sending: "Sending", off: "Wake word off", starting: "Starting" };
+
+function wakeState(state) {
+  listenButton.dataset.state = state;
+  listenButton.setAttribute("aria-pressed", String(state !== "off"));
+  listenText.textContent = WAKE_STATES[state] ?? state;
+}
+
+async function startWake() {
+  wakeState("starting");
+  try {
+    listener = await import("/listen.js").then(({ startListening }) =>
+      startListening({
+        onState: wakeState,
+        onTurn: (result) => {
+          listener?.pause();
+          clearTimeout(resumeTimer);
+          resumeTimer = setTimeout(resumeWake, 45_000);
+          sendVoice(result);
+        },
+      }),
+    );
+    localStorage.setItem(WAKE_KEY, "on");
+  } catch (error) {
+    listener = null;
+    wakeState("off");
+    showHint(error?.name === "NotAllowedError" ? "The mic is blocked. Allow it for OpenBro" : error?.message || "The wake word didn't start");
+  }
+}
+
+function stopWake() {
+  clearTimeout(resumeTimer);
+  listener?.stop();
+  listener = null;
+  localStorage.setItem(WAKE_KEY, "off");
+  wakeState("off");
+}
+
+function resumeWake() {
+  clearTimeout(resumeTimer);
+  if (listener && !hold) listener.resume();
+}
 
 function reportPresence() {
   clearInterval(presenceTimer);

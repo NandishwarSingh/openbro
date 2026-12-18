@@ -5,5 +5,8 @@
   "scripts": {
     "start": "bin/start",
     "test": "bun test"
+  },
+  "dependencies": {
+    "onnxruntime-web": "^1.31.1"
   }
 }

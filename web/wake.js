@@ -10,17 +10,23 @@ const TIPS = [
 const PHRASE_SECONDS = 2.5;
 const ROOM_CHUNK = 60;
 const ROOM_MINUTES = 10;
+const TEST_CLIPS = 20;
+const ROOMTEST_MINUTES = 120;
 const $ = (id) => document.getElementById(id);
 const phraseButton = $("phrase");
 const roomButton = $("room");
 const error = $("wake-error");
-let counts = { phrase: 0, roomSeconds: 0 };
+let counts = { phrase: 0, roomSeconds: 0, test: 0, roomtestSeconds: 0 };
 let busy = false;
 let roomRun = null;
 
 refresh();
-phraseButton.addEventListener("click", recordPhrase);
-roomButton.addEventListener("click", () => (roomRun ? stopRoom() : startRoom()));
+const testButton = $("test");
+const roomtestButton = $("roomtest");
+phraseButton.addEventListener("click", () => recordPhrase("phrase", phraseButton));
+testButton.addEventListener("click", () => recordPhrase("test", testButton));
+roomButton.addEventListener("click", () => (roomRun ? stopRoom() : startRoom("room", roomButton, ROOM_MINUTES, "Start 10 minutes")));
+roomtestButton.addEventListener("click", () => (roomRun ? stopRoom() : startRoom("roomtest", roomtestButton, ROOMTEST_MINUTES, "Start 2 hours of room sound")));
 
 async function refresh() {
   const response = await fetch("/api/wake/samples").catch(() => null);
@@ -34,8 +40,12 @@ function paint() {
   $("phrase-tip").textContent = counts.phrase >= TIPS.length ? "All 30 done. More takes still help." : TIPS[next];
   $("phrase-count").textContent = `${counts.phrase} of ${TIPS.length} recorded`;
   $("room-count").textContent = `${Math.floor(counts.roomSeconds / 60)} of ${ROOM_MINUTES} minutes recorded`;
+  $("test-count").textContent = `${counts.test ?? 0} of ${TEST_CLIPS} test clips recorded`;
+  $("roomtest-count").textContent = `${Math.floor((counts.roomtestSeconds ?? 0) / 60)} of ${ROOMTEST_MINUTES} minutes recorded`;
   phraseButton.disabled = busy;
-  roomButton.disabled = busy && !roomRun;
+  testButton.disabled = busy;
+  roomButton.disabled = busy && !(roomRun?.kind === "room");
+  roomtestButton.disabled = busy && !(roomRun?.kind === "roomtest");
 }
 
 async function upload(kind, result) {
@@ -47,34 +57,35 @@ async function upload(kind, result) {
   counts = await response.json();
 }
 
-async function recordPhrase() {
+async function recordPhrase(kind, button) {
   if (busy) return;
   busy = true;
   error.textContent = "";
-  phraseButton.textContent = "Starting the mic";
+  button.textContent = "Starting the mic";
   paint();
   try {
     const recorder = await openRecorder();
-    phraseButton.textContent = "Say it now";
+    button.textContent = "Say it now";
     await new Promise((resolve) => setTimeout(resolve, PHRASE_SECONDS * 1000));
-    await upload("phrase", recorder.stop());
+    await upload(kind, recorder.stop());
   } catch (e) {
     error.textContent = e.message || "The mic didn't start";
   }
   busy = false;
-  phraseButton.textContent = "Record";
+  button.textContent = kind === "phrase" ? "Record" : "Record a test clip";
   paint();
 }
 
-async function startRoom() {
+async function startRoom(kind, button, minutes, label) {
   busy = true;
   error.textContent = "";
-  roomRun = { stop: false };
-  roomButton.textContent = "Stop";
+  roomRun = { stop: false, kind };
+  button.textContent = "Stop";
   paint();
   const run = roomRun;
   try {
-    while (!run.stop && counts.roomSeconds < ROOM_MINUTES * 60) {
+    const done = () => (kind === "room" ? counts.roomSeconds : counts.roomtestSeconds ?? 0) >= minutes * 60;
+    while (!run.stop && !done()) {
       const recorder = await openRecorder();
       run.recorder = recorder;
       await new Promise((resolve) => {
@@ -82,7 +93,7 @@ async function startRoom() {
         setTimeout(resolve, ROOM_CHUNK * 1000);
       });
       const result = recorder.stop();
-      if (result.seconds >= 5) await upload("room", result);
+      if (result.seconds >= 5) await upload(kind, result);
       paint();
     }
   } catch (e) {
@@ -90,7 +101,7 @@ async function startRoom() {
   }
   roomRun = null;
   busy = false;
-  roomButton.textContent = counts.roomSeconds >= ROOM_MINUTES * 60 ? "Done" : "Start 10 minutes";
+  button.textContent = (kind === "room" ? counts.roomSeconds : counts.roomtestSeconds ?? 0) >= minutes * 60 ? "Done" : label;
   paint();
 }
 
