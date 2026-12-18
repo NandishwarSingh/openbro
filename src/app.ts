@@ -2,7 +2,7 @@ import type { Server } from "bun";
 import { timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import type { Think } from "./brain";
-import { createChat, readChatText } from "./chat";
+import { createChat, readChatText, readPeaks } from "./chat";
 import { createConversation, type Speak } from "./conversation";
 import type { Hear } from "./hearing";
 import type { Store } from "./store";
@@ -14,6 +14,8 @@ const PAGE_LIMIT = 100;
 const PING_EVERY = 15_000;
 const SESSION_COOKIE = "openbro_session";
 const CLIENT_ID = /^[\w-]{8,64}$/;
+const FILE_ID = /^[\w-]{16}$/;
+const MAX_VOICE_BYTES = 7 * 1024 * 1024;
 
 const WEB_DIR = join(import.meta.dir, "..", "web");
 const TYPES: Record<string, string> = {
@@ -25,14 +27,14 @@ const TYPES: Record<string, string> = {
   woff2: "font/woff2",
 };
 const PAGES: Record<string, string> = Object.fromEntries(
-  ["chat.js", "icons.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
+  ["chat.js", "icons.js", "recorder.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
 );
 PAGES["/"] = "index.html";
 
-export function createApp({ token, speak, hear, think, store, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; turnsPerMinute: number; recordings?: string }) {
+export function createApp({ token, speak, hear, think, store, files, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; turnsPerMinute: number; recordings?: string }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
-  const chat = createChat({ store, think });
+  const chat = createChat({ store, think, hear, files });
   let windowStart = 0;
   let turnsInWindow = 0;
 
@@ -100,6 +102,35 @@ export function createApp({ token, speak, hear, think, store, turnsPerMinute, re
     return json({ message }, created ? 201 : 200);
   }
 
+  async function sendVoice(request: Request) {
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many messages, wait a minute", 429);
+    if (!(request.headers.get("content-type") ?? "").startsWith("multipart/form-data")) return text("Send a form with clientId and audio", 415);
+    if (Number(request.headers.get("content-length") ?? 0) > MAX_VOICE_BYTES) return text("That voice note is too big", 413);
+    const form = await request.formData().catch(() => null);
+    const clientId = form?.get("clientId");
+    const audio = form?.get("audio");
+    if (typeof clientId !== "string" || !CLIENT_ID.test(clientId) || !(audio instanceof Blob)) return text("Send a form with clientId and audio", 400);
+    if (audio.size > MAX_VOICE_BYTES) return text("That voice note is too big", 413);
+    const result = await chat.sendVoice({ clientId, wav: new Uint8Array(await audio.arrayBuffer()), peaks: readPeaks(form?.get("peaks")), source: form?.get("source") === "laptop" ? "laptop" : "phone" });
+    if (!result) return text("Send a mono 16-bit WAV between 0.3 s and 2 minutes", 400);
+    return json({ message: result.message }, result.created ? 201 : 200);
+  }
+
+  function serveFile(request: Request, id: string) {
+    const found = FILE_ID.test(id) ? chat.file(id) : null;
+    if (!found) return text("Not found", 404);
+    const file = Bun.file(found.path);
+    const size = file.size;
+    const headers = { "content-type": found.type, "accept-ranges": "bytes", "cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff" };
+    const range = (request.headers.get("range") ?? "").match(/^bytes=(\d*)-(\d*)$/);
+    if (!range || (!range[1] && !range[2])) return new Response(file, { headers: { ...headers, "content-length": String(size) } });
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start > end || start >= size) return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+    return new Response(file.slice(start, end + 1), { status: 206, headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1) } });
+  }
+
   function retryMessage(request: Request, id: number) {
     if (!sameOrigin(request)) return text("Forbidden", 403);
     if (!withinLimit()) return text("Too many messages, wait a minute", 429);
@@ -152,6 +183,9 @@ export function createApp({ token, speak, hear, think, store, turnsPerMinute, re
       if (method === "POST") return sendMessage(request);
       return text("Method not allowed", 405);
     }
+    if (pathname === "/api/voice") return method === "POST" ? sendVoice(request) : text("Method not allowed", 405);
+    const file = pathname.match(/^\/api\/files\/([^/]+)$/);
+    if (file) return method === "GET" || method === "HEAD" ? serveFile(request, file[1]) : text("Method not allowed", 405);
     const retry = pathname.match(/^\/api\/messages\/(\d+)\/retry$/);
     if (retry) return method === "POST" ? retryMessage(request, Number(retry[1])) : text("Method not allowed", 405);
     if (pathname === "/api/events") return method === "GET" ? events(request) : text("Method not allowed", 405);

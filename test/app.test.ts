@@ -1,4 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { tmpdir } from "node:os";
 import { createApp } from "../src/app";
 import { openStore } from "../src/store";
 
@@ -12,6 +13,7 @@ function setup(turnsPerMinute = 30, brain: (prompt: string) => Promise<string> =
   const app = createApp({
     token,
     store: openStore(":memory:"),
+    files: tmpdir(),
     turnsPerMinute,
     speak: async (text) => {
       spoken.push(text);

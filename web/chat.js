@@ -1,8 +1,12 @@
 import { icon } from "/icons.js";
+import { MAX_SECONDS, openRecorder } from "/recorder.js";
 
 const PAGE = 50;
 const GROUP_GAP = 5 * 60_000;
 const NEAR_BOTTOM = 80;
+const HOLD_MS = 300;
+const MIN_SECONDS = 0.5;
+const CANCEL_DISTANCE = 110;
 const LINK = /\bhttps?:\/\/[^\s<]+[^\s<.,:;"')\]!?]/g;
 const EMOJI = /(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])(?:[\u{FE0F}\u{1F3FB}-\u{1F3FF}]|\u{200D}\p{Extended_Pictographic})*/gu;
 
@@ -19,6 +23,11 @@ const jump = $("jump");
 const composer = $("composer");
 const input = $("input");
 const sendButton = $("send");
+const recordButton = $("record");
+const recordingRow = $("recording");
+const recTime = $("rec-time");
+const recCancel = $("rec-cancel");
+const hint = $("hint");
 const presence = $("presence");
 const presenceText = $("presence-text");
 
@@ -30,8 +39,14 @@ let hasOlder = true;
 let loadingOlder = false;
 let events = null;
 let offlineTimer = 0;
+let hold = null;
+let hintTimer = 0;
+const player = new Audio();
+let playing = null;
 
 sendButton.append(icon("send"));
+recordButton.append(icon("mic"));
+recCancel.append(icon("left"), "Slide left to cancel");
 jump.append(icon("down"));
 fitToViewport();
 start();
@@ -73,7 +88,18 @@ jump.addEventListener("click", () => {
   jump.hidden = true;
 });
 
+recordButton.addEventListener("contextmenu", (event) => event.preventDefault());
+recordButton.addEventListener("pointerdown", startHold);
+recordButton.addEventListener("pointermove", moveHold);
+recordButton.addEventListener("pointerup", (event) => endHold(event, false));
+recordButton.addEventListener("pointercancel", (event) => endHold(event, true));
+
+player.addEventListener("ended", () => setPlaying(null));
+player.addEventListener("pause", () => paintPlayer());
+player.addEventListener("play", () => paintPlayer());
+
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden && hold) cancelHold();
   if (document.hidden || app.hidden) return;
   if (!events || events.readyState === EventSource.CLOSED) connect();
   refresh();
@@ -174,7 +200,7 @@ async function post(local) {
   local.status = "sending";
   render();
   try {
-    const response = await fetch("/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: local.clientId, text: local.body }) });
+    const response = local.kind === "voice" ? await fetch("/api/voice", { method: "POST", body: voiceForm(local) }) : await fetch("/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: local.clientId, text: local.body }) });
     if (response.status === 401) return showSignin();
     if (!response.ok) throw new Error(`send ${response.status}`);
     const { message } = await response.json();
@@ -185,11 +211,123 @@ async function post(local) {
   render();
 }
 
+function voiceForm(local) {
+  const form = new FormData();
+  form.append("clientId", local.clientId);
+  form.append("peaks", local.file.peaks.join(","));
+  form.append("audio", local.wav, "voice-note.wav");
+  return form;
+}
+
 async function retry(id) {
   const response = await fetch(`/api/messages/${id}/retry`, { method: "POST" }).catch(() => null);
   if (response?.status === 401) return showSignin();
   if (response?.ok) remember((await response.json()).message);
   render();
+}
+
+function startHold(event) {
+  if (event.button > 0 || hold) return;
+  event.preventDefault();
+  recordButton.setPointerCapture(event.pointerId);
+  hold = { pointerId: event.pointerId, x: event.clientX, at: performance.now(), recorder: null, cancelled: false, released: false };
+  const mine = hold;
+  composer.classList.add("holding");
+  recordingRow.hidden = false;
+  input.hidden = true;
+  recTime.textContent = "0:00";
+  recCancel.style.transform = "";
+  recordingRow.dataset.state = "starting";
+  openRecorder({
+    onLevel: (level, seconds) => {
+      if (hold !== mine) return;
+      recordingRow.dataset.state = "live";
+      recTime.textContent = duration(seconds);
+      if (seconds >= MAX_SECONDS) finishHold(false);
+    },
+  })
+    .then((recorder) => {
+      if (hold !== mine || mine.released) {
+        recorder.cancel();
+        if (mine.released && !mine.cancelled && mine.heldMs >= HOLD_MS) showHint("Mic is ready. Hold to record, let go to send");
+        return;
+      }
+      mine.recorder = recorder;
+    })
+    .catch((error) => {
+      if (hold === mine) resetHold();
+      showHint(error?.name === "NotAllowedError" ? "The mic is blocked. Allow it for OpenBro in Settings" : "The mic didn't start");
+    });
+}
+
+function moveHold(event) {
+  if (!hold || event.pointerId !== hold.pointerId || hold.cancelled) return;
+  const dx = Math.min(0, event.clientX - hold.x);
+  recCancel.style.transform = `translateX(${Math.max(dx, -CANCEL_DISTANCE)}px)`;
+  recCancel.style.opacity = String(1 - Math.min(1, -dx / CANCEL_DISTANCE) * 0.6);
+  if (dx <= -CANCEL_DISTANCE) cancelHold();
+}
+
+function endHold(event, cancelled) {
+  if (!hold || event.pointerId !== hold.pointerId) return;
+  finishHold(cancelled);
+}
+
+function finishHold(cancelled) {
+  const mine = hold;
+  if (!mine) return;
+  mine.released = true;
+  const held = performance.now() - mine.at;
+  mine.heldMs = held;
+  if (cancelled || mine.cancelled) return cancelHold();
+  if (!mine.recorder) {
+    resetHold();
+    if (held < HOLD_MS) showHint("Hold to record, let go to send");
+    return;
+  }
+  const result = mine.recorder.stop();
+  resetHold();
+  if (held < HOLD_MS || result.seconds < MIN_SECONDS) return showHint("Too short. Hold to record, let go to send");
+  sendVoice(result);
+}
+
+function cancelHold() {
+  if (!hold) return;
+  hold.cancelled = true;
+  hold.recorder?.cancel();
+  resetHold();
+}
+
+function resetHold() {
+  hold = null;
+  composer.classList.remove("holding");
+  recordingRow.hidden = true;
+  input.hidden = false;
+  recCancel.style.transform = "";
+  recCancel.style.opacity = "";
+}
+
+function showHint(text) {
+  clearTimeout(hintTimer);
+  hint.textContent = text;
+  hint.hidden = false;
+  hintTimer = setTimeout(() => (hint.hidden = true), 2600);
+}
+
+async function sendVoice(result) {
+  const local = {
+    clientId: crypto.randomUUID(),
+    author: "me",
+    kind: "voice",
+    body: "",
+    status: "sending",
+    createdAt: Date.now(),
+    wav: result.wav,
+    file: { kind: "voice", duration: Math.round(result.seconds * 100) / 100, peaks: result.peaks, url: URL.createObjectURL(result.wav) },
+  };
+  pending.set(local.clientId, local);
+  render({ stick: true });
+  await post(local);
 }
 
 function items() {
@@ -215,7 +353,7 @@ function render({ stick = false } = {}) {
       previous = null;
     }
     const gap = !previous || previous.author !== item.author || item.createdAt - previous.createdAt > GROUP_GAP;
-    const signature = `${item.status}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}`;
+    const signature = `${item.status}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}|${item.file?.url ?? ""}`;
     let element = elements.get(item.key);
     if (!element || element.dataset.signature !== signature) {
       const fresh = item.thinking ? thinkingElement() : messageElement(item);
@@ -235,6 +373,7 @@ function render({ stick = false } = {}) {
   const keys = new Set(items().map((item) => item.key));
   for (const key of elements.keys()) if (!keys.has(key)) elements.delete(key);
   list.replaceChildren(...nodes);
+  if (playing) paintPlayer();
   empty.hidden = nodes.length > 0;
   if (stick || wasNearBottom) log.scrollTop = log.scrollHeight;
   else if (added) jump.hidden = false;
@@ -246,9 +385,19 @@ function messageElement(item) {
   if (item.status === "failed" || item.status === "unsent") li.classList.add("failed");
   const bubble = document.createElement("div");
   bubble.className = "bubble";
+  const voice = item.kind === "voice" && item.file;
+  if (voice) bubble.classList.add("voice");
   const body = document.createElement("p");
   body.className = "body";
-  body.append(...linkify(item.author === "bro" ? item.body.replace(EMOJI, "") : item.body));
+  if (voice) {
+    bubble.append(voicePlayer(item));
+    body.classList.add("transcript");
+    if (item.body) body.append(...linkify(item.body));
+    else if (item.status === "done") body.append(Object.assign(document.createElement("span"), { className: "nothing", textContent: "Nothing heard" }));
+    else if (item.status !== "failed" && item.status !== "unsent") body.append(Object.assign(document.createElement("span"), { className: "listening", textContent: "Listening" }));
+  } else {
+    body.append(...linkify(item.author === "bro" ? item.body.replace(EMOJI, "") : item.body));
+  }
   const spacer = document.createElement("span");
   spacer.className = "spacer";
   body.append(spacer);
@@ -270,6 +419,88 @@ function messageElement(item) {
     li.append(button);
   }
   return li;
+}
+
+function voicePlayer(item) {
+  const box = document.createElement("div");
+  box.className = "player";
+  box.dataset.url = item.file.url;
+  box.dataset.duration = String(item.file.duration ?? 0);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "play";
+  button.setAttribute("aria-label", "Play voice note");
+  button.append(icon("play"));
+  const wave = document.createElement("div");
+  wave.className = "wave";
+  for (const layer of ["base", "fill"]) {
+    const bars = document.createElement("div");
+    bars.className = `bars ${layer}`;
+    for (const peak of item.file.peaks?.length ? item.file.peaks : Array(40).fill(12)) {
+      const bar = document.createElement("span");
+      bar.style.height = `${Math.max(8, peak)}%`;
+      bars.append(bar);
+    }
+    wave.append(bars);
+  }
+  const length = document.createElement("span");
+  length.className = "length";
+  length.textContent = duration(item.file.duration ?? 0);
+  box.append(button, wave, length);
+  button.addEventListener("click", () => togglePlay(box, item.file));
+  wave.addEventListener("click", (event) => {
+    const rect = wave.getBoundingClientRect();
+    const at = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    if (playing?.url !== item.file.url) togglePlay(box, item.file, at);
+    else if (Number.isFinite(player.duration)) player.currentTime = at * player.duration;
+  });
+  return box;
+}
+
+function togglePlay(box, file, at = 0) {
+  if (playing?.url === file.url) {
+    if (player.paused) player.play().catch(() => {});
+    else player.pause();
+    return;
+  }
+  setPlaying({ url: file.url, duration: file.duration });
+  player.src = file.url;
+  player.currentTime = 0;
+  player.addEventListener("loadedmetadata", () => at && (player.currentTime = at * player.duration), { once: true });
+  player.play().catch(() => setPlaying(null));
+}
+
+function setPlaying(next) {
+  if (!next) player.pause();
+  playing = next;
+  paintPlayer();
+}
+
+function paintPlayer() {
+  for (const box of list.querySelectorAll(".player")) {
+    const active = playing?.url === box.dataset.url;
+    const running = active && !player.paused;
+    const button = box.querySelector(".play");
+    button.replaceChildren(icon(running ? "pause" : "play"));
+    button.setAttribute("aria-label", running ? "Pause voice note" : "Play voice note");
+    box.classList.toggle("active", active);
+    if (!active) {
+      box.style.setProperty("--progress", "0");
+      box.querySelector(".length").textContent = duration(Number(box.dataset.duration));
+    }
+  }
+  if (playing && !player.paused) requestAnimationFrame(tick);
+}
+
+function tick() {
+  if (!playing) return;
+  const box = [...list.querySelectorAll(".player")].find((element) => element.dataset.url === playing.url);
+  const total = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : playing.duration || 1;
+  if (box) {
+    box.style.setProperty("--progress", String(Math.min(1, player.currentTime / total)));
+    box.querySelector(".length").textContent = duration(player.currentTime);
+  }
+  if (!player.paused) requestAnimationFrame(tick);
 }
 
 function thinkingElement() {
@@ -320,6 +551,11 @@ function linkify(text) {
   return parts;
 }
 
+function duration(seconds) {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
 function clock(time) {
   return new Date(time).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 }
@@ -342,7 +578,9 @@ function nearBottom() {
 function resizeInput() {
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight + 2, 148)}px`;
-  sendButton.disabled = input.value.trim().length === 0;
+  const empty = input.value.trim().length === 0;
+  sendButton.hidden = empty;
+  recordButton.hidden = !empty;
 }
 
 function fitToViewport() {

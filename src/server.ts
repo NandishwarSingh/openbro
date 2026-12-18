@@ -18,6 +18,8 @@ if (recordings) mkdirSync(recordings, { recursive: true });
 const dataDir = process.env.OPENBRO_DATA ?? join(import.meta.dir, "..", "data");
 mkdirSync(dataDir, { recursive: true });
 const store = openStore(join(dataDir, "openbro.db"));
+const files = join(dataDir, "files");
+mkdirSync(files, { recursive: true });
 
 const elevenLabsKey = required("ELEVENLABS_API_KEY");
 const brain = createBrain({ model: process.env.OPENBRO_BRAIN_MODEL ?? "claude-opus-5-5", effort: process.env.OPENBRO_BRAIN_EFFORT ?? "low" });
@@ -27,6 +29,7 @@ const app = createApp({
   hear: withBackup(createScribe(elevenLabsKey), createWhisper(process.env.OPENBRO_WHISPER_URL ?? "http://127.0.0.1:7701/inference")),
   think: brain.think,
   store,
+  files,
   turnsPerMinute: 60,
   recordings,
 });
@@ -34,7 +37,7 @@ const app = createApp({
 const server = Bun.serve({
   hostname: required("OPENBRO_HOST"),
   port: Number(process.env.OPENBRO_PORT ?? 7700),
-  maxRequestBodySize: 64 * 1024,
+  maxRequestBodySize: 16 * 1024 * 1024,
   idleTimeout: 60,
   fetch: app.fetch,
   websocket: app.websocket,

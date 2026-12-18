@@ -24,6 +24,7 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, thinkDelay =
   const app = createApp({
     token,
     store: openStore(":memory:"),
+    files: tmpdir(),
     turnsPerMinute: 60,
     recordings,
     speak: async (text) => {

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/app";
@@ -9,21 +9,23 @@ import { openStore, type Store } from "../src/store";
 const token = "t".repeat(64);
 const HOST = "openbro.example";
 
-function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, turnsPerMinute = 200 }: { store?: Store; think?: (prompt: string) => Promise<string>; turnsPerMinute?: number } = {}) {
+function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", turnsPerMinute = 200 }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; turnsPerMinute?: number } = {}) {
   const prompts: string[] = [];
+  const files = mkdtempSync(join(tmpdir(), "openbro-files-"));
   const app = createApp({
     token,
     store,
+    files,
     turnsPerMinute,
     speak: async () => new Response("audio"),
-    hear: async () => "",
+    hear,
     think: async (prompt) => {
       prompts.push(prompt);
       return think(prompt);
     },
   });
   const handle = async (request: Request) => (await app.fetch(request)) as Response;
-  return { app, store, handle, prompts };
+  return { app, store, files, handle, prompts };
 }
 
 function request(path: string, { method = "GET", body, session, origin = `https://${HOST}`, headers = {} }: { method?: string; body?: unknown; session?: string; origin?: string | null; headers?: Record<string, string> } = {}) {
@@ -221,4 +223,133 @@ test("tells the brain when older messages are left out", async () => {
   expect(prompts[0]).toContain("The latest part of this chat (older messages aren't shown to you):\nYou: m6\nMe: m7\n");
   expect(prompts[0]).not.toContain("Me: m5\n");
   expect(prompts[0].match(/^(Me|You): /gm)).toHaveLength(40);
+});
+
+function wav(seconds: number, { rate = 24_000, channels = 1, bits = 16 } = {}) {
+  const samples = Math.round(seconds * rate);
+  const bytes = samples * channels * (bits / 8);
+  const out = new Uint8Array(44 + bytes);
+  const view = new DataView(out.buffer);
+  const write = (at: number, value: string) => [...value].forEach((char, i) => view.setUint8(at + i, char.charCodeAt(0)));
+  write(0, "RIFF");
+  view.setUint32(4, 36 + bytes, true);
+  write(8, "WAVE");
+  write(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * channels * (bits / 8), true);
+  view.setUint16(32, channels * (bits / 8), true);
+  view.setUint16(34, bits, true);
+  write(36, "data");
+  view.setUint32(40, bytes, true);
+  if (bits === 16) for (let i = 0; i < samples * channels; i++) view.setInt16(44 + i * 2, Math.round(Math.sin(i / 8) * 8000), true);
+  return out;
+}
+
+function voice(audio: Uint8Array, { session, id = clientId(), peaks = "10,40,90,20", origin = `https://${HOST}`, type = "audio/wav" }: { session: string; id?: string; peaks?: string; origin?: string; type?: string }) {
+  const form = new FormData();
+  form.append("clientId", id);
+  form.append("peaks", peaks);
+  form.append("audio", new Blob([audio], { type }), "note.wav");
+  return new Request(`http://${HOST}/api/voice`, { method: "POST", headers: { host: HOST, origin, cookie: `openbro_session=${session}` }, body: form });
+}
+
+test("a voice note is stored as AAC, heard, answered, and its WAV is dropped", async () => {
+  const heardAudio: string[] = [];
+  const { app, files, handle, prompts } = setup({
+    hear: async (audio) => {
+      heardAudio.push(audio.type);
+      return "kal ki classes batao";
+    },
+  });
+  const session = await signIn(handle);
+  const response = await handle(voice(wav(1.5), { session }));
+  expect(response.status).toBe(201);
+  const { message } = await response.json();
+  expect(message).toMatchObject({ author: "me", kind: "voice", body: "", status: "sent" });
+  expect(message.file).toMatchObject({ kind: "voice", type: "audio/mp4", duration: 1.5, peaks: [10, 40, 90, 20], url: `/api/files/${message.file.id}` });
+  await settle(app);
+  expect(heardAudio).toEqual(["audio/wav"]);
+  expect(prompts[0]).toEndWith("This came as a voice note, through speech recognition; reply as a chat message.\nMe now: kal ki classes batao");
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.map((m: { author: string; body: string; status: string }) => `${m.author}:${m.status}:${m.body}`)).toEqual(["me:done:kal ki classes batao", "bro:done:जवाब: kal ki classes batao"]);
+  expect(readdirSync(files)).toEqual([`${message.file.id}.m4a`]);
+
+  const audio = await handle(request(message.file.url, { session }));
+  expect(audio.status).toBe(200);
+  expect(audio.headers.get("content-type")).toBe("audio/mp4");
+  const whole = new Uint8Array(await audio.arrayBuffer());
+  expect(String.fromCharCode(...whole.subarray(4, 8))).toBe("ftyp");
+  const part = await handle(request(message.file.url, { session, headers: { range: "bytes=0-99" } }));
+  expect(part.status).toBe(206);
+  expect(part.headers.get("content-range")).toBe(`bytes 0-99/${whole.length}`);
+  expect((await part.arrayBuffer()).byteLength).toBe(100);
+  const tail = await handle(request(message.file.url, { session, headers: { range: "bytes=-10" } }));
+  expect(tail.headers.get("content-range")).toBe(`bytes ${whole.length - 10}-${whole.length - 1}/${whole.length}`);
+  expect((await handle(request(message.file.url, { session, headers: { range: `bytes=${whole.length}-` } }))).status).toBe(416);
+  expect((await handle(request(message.file.url))).status).toBe(401);
+  expect((await handle(request("/api/files/AAAAAAAAAAAAAAAA", { session }))).status).toBe(404);
+  expect((await handle(request("/api/files/..%2F..%2Fetc", { session }))).status).toBe(404);
+});
+
+test("a voice note with nothing in it gets a short ask to resend, without the brain", async () => {
+  const { app, handle, prompts } = setup({ hear: async () => "  " });
+  const session = await signIn(handle);
+  await handle(voice(wav(1), { session }));
+  await settle(app);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.map((m: { author: string; status: string; body: string }) => `${m.author}:${m.status}:${m.body}`)).toEqual(["me:done:", "bro:done:Kuch sunai nahi diya bhai, phir se bhej."]);
+  expect(prompts).toEqual([]);
+});
+
+test("rejects voice notes that aren't a short mono 16-bit WAV, or come from elsewhere", async () => {
+  const { handle } = setup();
+  const session = await signIn(handle);
+  for (const audio of [new TextEncoder().encode("not audio at all, just text pretending"), wav(1, { channels: 2 }), wav(1, { bits: 8 }), wav(1, { rate: 44_100 }), wav(0.1), wav(130, { rate: 16_000 })]) {
+    expect((await handle(voice(audio, { session }))).status).toBe(400);
+  }
+  expect((await handle(voice(wav(1), { session, id: "x" }))).status).toBe(400);
+  expect((await handle(voice(wav(1), { session, origin: "https://evil.example" }))).status).toBe(403);
+  const big = new Request(`http://${HOST}/api/voice`, { method: "POST", headers: { host: HOST, origin: `https://${HOST}`, cookie: `openbro_session=${session}`, "content-type": "multipart/form-data; boundary=x", "content-length": String(8 * 1024 * 1024) }, body: "x" });
+  expect((await handle(big)).status).toBe(413);
+  const json = new Request(`http://${HOST}/api/voice`, { method: "POST", headers: { host: HOST, origin: `https://${HOST}`, cookie: `openbro_session=${session}`, "content-type": "application/json" }, body: "{}" });
+  expect((await handle(json)).status).toBe(415);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages).toEqual([]);
+});
+
+test("a voice note sent twice with the same client id is stored once", async () => {
+  const { app, files, handle } = setup({ hear: async () => "ek baar" });
+  const session = await signIn(handle);
+  const id = clientId();
+  const [first, again] = await Promise.all([handle(voice(wav(1), { session, id })), handle(voice(wav(1), { session, id }))]);
+  expect([first.status, again.status].sort()).toEqual([200, 201]);
+  await settle(app);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.filter((m: { author: string }) => m.author === "me")).toHaveLength(1);
+  expect(readdirSync(files)).toHaveLength(1);
+});
+
+test("when hearing fails the WAV is kept so asking again can hear it", async () => {
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  let fail = true;
+  const { app, files, handle } = setup({
+    hear: async () => {
+      if (fail) throw new Error("scribe and whisper both down");
+      return "ab suna";
+    },
+  });
+  const session = await signIn(handle);
+  const { message } = await (await handle(voice(wav(1), { session }))).json();
+  await settle(app);
+  quiet.mockRestore();
+  expect(existsSync(join(files, `${message.file.id}.wav`))).toBe(true);
+  fail = false;
+  await handle(request(`/api/messages/${message.id}/retry`, { method: "POST", session }));
+  await settle(app);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.map((m: { body: string; status: string }) => `${m.body}:${m.status}`)).toEqual(["ab suna:done", "जवाब: ab suna:done"]);
+  expect(existsSync(join(files, `${message.file.id}.wav`))).toBe(false);
 });

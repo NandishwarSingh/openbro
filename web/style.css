@@ -79,6 +79,7 @@ textarea {
 }
 
 #app {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: var(--app-height);
@@ -365,7 +366,8 @@ header {
   color: #6f6f6f;
 }
 
-#send {
+#send,
+#record {
   display: grid;
   place-items: center;
   width: 42px;
@@ -379,16 +381,192 @@ header {
   transition: opacity var(--fast), transform var(--fast);
 }
 
-#send:active:not(:disabled) {
+#send:active {
   transform: scale(0.94);
 }
 
-#send:disabled {
-  opacity: 0.35;
-  cursor: default;
+#record {
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--line);
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#record .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.holding #record,
+.holding #record:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #1a0705;
+  transform: scale(1.12);
+}
+
+#recording {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 4px 0 6px;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+#recording[data-state="live"] #rec-dot {
+  background: var(--danger);
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+#rec-time {
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+#recording[data-state="starting"] #rec-time {
+  color: var(--muted);
+}
+
+#rec-cancel {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 15px;
+  white-space: nowrap;
+  transition: opacity 60ms linear;
+}
+
+#rec-cancel .icon {
+  width: 18px;
+  height: 18px;
+}
+
+#hint {
+  align-self: center;
+  margin: 0 0 6px;
+  padding: 5px 10px;
+  color: var(--text);
+  font-size: 14px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.bubble.voice {
+  min-width: min(270px, 70vw);
+}
+
+.player {
+  --progress: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 4px;
+}
+
+.play {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.07);
+  color: inherit;
+  cursor: pointer;
+}
+
+.play .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.wave {
+  position: relative;
+  flex: 1;
+  height: 28px;
+  min-width: 120px;
+  cursor: pointer;
+}
+
+.bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bars span {
+  flex: 1;
+  min-height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.bars.base {
+  opacity: 0.32;
+}
+
+.bars.fill {
+  color: var(--accent);
+  clip-path: inset(0 calc((1 - var(--progress)) * 100%) 0 0);
+}
+
+.player:not(.active) .bars.fill {
+  visibility: hidden;
+}
+
+.length {
+  min-width: 3.2ch;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.me .length {
+  color: #8aa3b5;
+}
+
+.transcript {
+  font-size: 15px;
+  color: inherit;
+  opacity: 0.86;
+}
+
+.listening {
+  color: var(--muted);
+  animation: breathe 1.2s ease-in-out infinite alternate;
+}
+
+.nothing {
+  color: var(--muted);
+  font-style: italic;
 }
 
 #send:focus-visible,
+#record:focus-visible,
+.play:focus-visible,
 #jump:focus-visible,
 .retry:focus-visible {
   outline: 2px solid var(--accent);
@@ -445,6 +623,18 @@ header {
   }
 }
 
+@keyframes pulse {
+  to {
+    opacity: 0.35;
+  }
+}
+
+@keyframes breathe {
+  to {
+    opacity: 0.45;
+  }
+}
+
 @keyframes shimmer {
   to {
     background-position: -200% 0;
@@ -453,14 +643,24 @@ header {
 
 @media (prefers-reduced-motion: reduce) {
   .msg.arrive,
-  .thinking .bar {
+  .thinking .bar,
+  .listening,
+  #recording[data-state="live"] #rec-dot {
     animation: none;
   }
 }
 
 @media (hover: hover) {
-  #send:hover:not(:disabled) {
+  #send:hover {
     opacity: 0.88;
+  }
+
+  #record:hover {
+    background: #1d1d1d;
+  }
+
+  .play:hover {
+    background: rgba(255, 255, 255, 0.13);
   }
 
   .retry:hover {
