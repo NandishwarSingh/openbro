@@ -604,3 +604,23 @@ test("without VAPID keys notifications are off and say so", async () => {
   expect((await handle(request("/api/push/key", { session }))).status).toBe(503);
   expect((await handle(request("/api/push/subscription", { method: "POST", session, body: { subscription: browserSubscription() } }))).status).toBe(503);
 });
+
+test("wake word recordings are saved by kind and counted", async () => {
+  const wake = mkdtempSync(join(tmpdir(), "openbro-wake-"));
+  current = openStore(":memory:");
+  const app = createApp({ token, store: current, files: mkdtempSync(join(tmpdir(), "openbro-files-")), wake, origins: [], turnsPerMinute: 200, speak: async () => new Response(""), hear: async () => "", think: async () => "" });
+  const handle = async (request: Request) => (await app.fetch(request)) as Response;
+  const session = current.newSession().secret;
+  const sample = (kind: string, seconds: number, cookie = `openbro_session=${session}`) => {
+    const form = new FormData();
+    form.append("kind", kind);
+    form.append("audio", new Blob([wav(seconds)], { type: "audio/wav" }), "x.wav");
+    return handle(new Request(`http://${HOST}/api/wake/samples`, { method: "POST", headers: { host: HOST, origin: `https://${HOST}`, cookie }, body: form }));
+  };
+  expect((await sample("phrase", 2, "openbro_session=nope")).status).toBe(401);
+  expect(await (await sample("phrase", 2)).json()).toEqual({ phrase: 1, roomSeconds: 0 });
+  expect(await (await sample("room", 60)).json()).toEqual({ phrase: 1, roomSeconds: 60 });
+  expect((await sample("phrase", 8)).status).toBe(400);
+  expect((await sample("other", 2)).status).toBe(400);
+  expect(readdirSync(join(wake, "phrase"))).toHaveLength(1);
+});

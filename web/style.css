@@ -1064,3 +1064,64 @@ header {
     text-decoration: underline;
   }
 }
+
+.wake-page {
+  overflow: auto;
+}
+
+#wake {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 32px) 20px 40px;
+}
+
+#wake h1 {
+  margin: 0 0 8px;
+  font-size: 26px;
+}
+
+#wake h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.wake-lead,
+.wake-step p {
+  color: var(--muted);
+}
+
+.wake-step {
+  margin: 22px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.wake-step button {
+  padding: 11px 18px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wake-step button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.wake-count {
+  margin: 10px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+#wake a {
+  color: var(--accent);
+}
+
+#wake-error {
+  color: var(--danger);
+}

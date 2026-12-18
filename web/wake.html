@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>OpenBro wake word</title>
+  <link rel="icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/wake.js"></script>
+</head>
+<body class="wake-page">
+  <main id="wake">
+    <h1>Teach OpenBro its name</h1>
+    <p class="wake-lead">Record yourself saying <strong>OpenBro</strong> 30 times, then 10 minutes of the room as it normally sounds. It all stays on your Mac.</p>
+    <section class="wake-step">
+      <h2>1. Say "OpenBro"</h2>
+      <p id="phrase-tip"></p>
+      <button id="phrase" type="button">Record</button>
+      <p id="phrase-count" class="wake-count"></p>
+    </section>
+    <section class="wake-step">
+      <h2>2. Room sound</h2>
+      <p>Leave it recording while you do normal things: talk, type, play a video. Don't say "OpenBro".</p>
+      <button id="room" type="button">Start 10 minutes</button>
+      <p id="room-count" class="wake-count"></p>
+    </section>
+    <p id="wake-error" role="alert"></p>
+    <p><a href="/">Back to the chat</a></p>
+  </main>
+</body>
+</html>

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { Think } from "./brain";
 import { INLINE_TYPES } from "./attachments";
 import { createChat, readCaption, readChatText, readPeaks } from "./chat";
+import { readWav } from "./media";
+import { mkdirSync, readdirSync } from "node:fs";
 import { createConversation, type Speak } from "./conversation";
 import { createCeremonies, type Origin } from "./passkeys";
 import { readSubscription, sendPush, type Vapid } from "./push";
@@ -36,8 +38,10 @@ const PAGES: Record<string, string> = Object.fromEntries(
   ["chat.js", "sw.js", "icons.js", "recorder.js", "audio.js", "capture.js", "style.css", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png", "fonts/atkinson-400.woff2", "fonts/atkinson-600.woff2", "fonts/atkinson-700.woff2"].map((file) => [`/${file}`, file]),
 );
 PAGES["/"] = "index.html";
+PAGES["/wake"] = "wake.html";
+PAGES["/wake.js"] = "wake.js";
 
-export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch }) {
+export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch, wake = join(files, "..", "wake") }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch; wake?: string }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
   const chat = createChat({ store, think, hear, speak, files });
@@ -258,6 +262,36 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
     return new Response(null, { status: 204 });
   }
 
+  function wakeCounts() {
+    const list = (kind: string) => {
+      try {
+        return readdirSync(join(wake, kind)).filter((name) => name.endsWith(".wav"));
+      } catch {
+        return [];
+      }
+    };
+    const roomSeconds = list("room").reduce((total, name) => total + Number(name.split("-")[1]?.replace(".wav", "") || 0), 0);
+    return { phrase: list("phrase").length, roomSeconds: Math.round(roomSeconds) };
+  }
+
+  async function wakeSample(request: Request) {
+    if (request.method === "GET") return json(wakeCounts());
+    if (request.method !== "POST") return text("Method not allowed", 405);
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many recordings, wait a minute", 429);
+    if (Number(request.headers.get("content-length") ?? 0) > 8 * 1024 * 1024) return text("That recording is too big", 413);
+    const form = await request.formData().catch(() => null);
+    const kind = form?.get("kind");
+    const audio = form?.get("audio");
+    if ((kind !== "phrase" && kind !== "room") || !(audio instanceof Blob) || audio.size > 8 * 1024 * 1024) return text("Send a phrase or room recording", 400);
+    const bytes = new Uint8Array(await audio.arrayBuffer());
+    const info = readWav(bytes);
+    if (!info || info.seconds < 0.5 || info.seconds > (kind === "phrase" ? 5 : 70)) return text("Send a mono 16-bit WAV of the right length", 400);
+    mkdirSync(join(wake, kind), { recursive: true });
+    await Bun.write(join(wake, kind, `${Date.now()}-${Math.round(info.seconds)}.wav`), bytes);
+    return json(wakeCounts(), 201);
+  }
+
   async function presence(request: Request) {
     if (!sameOrigin(request)) return text("Forbidden", 403);
     const body = isJson(request) ? await request.json().catch(() => null) : null;
@@ -322,6 +356,7 @@ export function createApp({ token, speak, hear, think, store, files, origins, tu
     if (pathname === "/api/push/key") return method === "GET" ? (vapid ? json({ publicKey: vapid.publicKey }) : text("Notifications aren't set up on the Mac", 503)) : text("Method not allowed", 405);
     if (pathname === "/api/push/subscription") return method === "POST" || method === "DELETE" ? subscribePush(request) : text("Method not allowed", 405);
     if (pathname === "/api/presence") return method === "POST" ? presence(request) : text("Method not allowed", 405);
+    if (pathname === "/api/wake/samples") return wakeSample(request);
     return text("Not found", 404);
   }
 
