@@ -21,6 +21,7 @@ Rules for this file:
 - 2026-12-18: notes and reminders go into Apple Notes and Reminders so iCloud buzzes my phone even with the Mac asleep.
 - 2026-12-18: kept from the headphone version: Scribe v2 for hearing with whisper.cpp large-v3 as backup, Opus 5.5 at low effort through a warm headless claude, the Siddhu voice on Flash v2.5, the route through my VPS, and the launch agents. Measured there: median 2.94 s from send to reply over 20 phone turns (hearing 0.88, brain 1.35, voice 0.32, network 0.24).
 - 2026-12-18: dropped with the headphones: the headphone button, whisper mode, the Siri Shortcut.
+- 2026-12-18: headless claude takes images and PDFs straight in its input (image and document blocks), about 2 s each in a test, so attachments go to the brain that way rather than through a file-reading tool.
 
 ## Phases
 
@@ -37,7 +38,7 @@ Rules for this file:
 
 | Phase | State |
 |---|---|
-| A | In progress: A1 and A2 done (a chat with typed messages and voice notes, live on the VPS); A3 matching replies next |
+| A | In progress: A1 to A3 done (a chat with typed messages and voice notes, voice notes answered in voice, live on the VPS); A4 photos, videos and files next |
 | B | Not started |
 | C | Not started |
 | D | Not started |
@@ -50,8 +51,8 @@ Rules for this file:
 |---|---|---|---|---|---|---|
 | A1 | Chat screen with typed messages, history saved on the Mac | In Chrome at phone size, typed messages get answers in chat bubbles, and 50 messages survive a page reload and a restart of the service | 1 day | done 2026-12-18: in headless Chrome at 390x844, 25 messages typed into the composer got 25 answers from the real brain in 87 s; 50 bubbles before and after a reload, and 50 again after the service was killed and restarted on the same database, with no console errors or failed requests; 39 tests pass. Live through the VPS, signing in sets a Secure, HttpOnly, SameSite=Strict cookie and the event stream comes through Caddy unbuffered. The test also caught the brain naming the wrong "first question" when older messages were cut off, fixed by sending it 40 messages and saying when older ones are hidden | web, mac | |
 | A2 | Voice notes: hold the mic to record, let go to send, slide left to cancel | 10 of my saved clips played into Chrome as voice notes are heard by Scribe and answered, the text under each matches what Scribe heard, and a cancelled note never reaches the Mac | 1 day | done 2026-12-18: 10 of my saved clips played into headless Chrome as the mic, each held on the record button, were stored as AAC, heard by Scribe (5 to 20 words each) and answered, and the text under every note matched what Scribe returned exactly, 10 of 10 on two runs; holding, sliding 150 px left and letting go made 0 uploads and left the database at 112 messages, and a quick tap made 0 uploads and showed the hold hint; a stored note plays back through byte ranges with the waveform filling; 44 tests pass. The fake mic only worked with Chrome's audio service in-process (--disable-features=AudioServiceOutOfProcess) | web, mac | |
-| A3 | Replies match what I sent, quote my message, and show heard, working and done marks | 10 voice notes and 10 typed messages each get the right kind of reply (voice note with text, or text) quoting the message, and the marks go heard, working, done in that order | 1 day | doing | web, mac, voice | |
-| A4 | Photos, videos, PDFs and other files both ways | 10 photos (HEIC among them), 5 PDFs and 5 videos sent in the chat get at least 18 of 20 questions about them right, and a file the Mac sends back opens in the chat | 1.5 days | todo | web, mac | |
+| A3 | Replies match what I sent, quote my message, and show heard, working and done marks | 10 voice notes and 10 typed messages each get the right kind of reply (voice note with text, or text) quoting the message, and the marks go heard, working, done in that order | 1 day | done 2026-12-18: in headless Chrome with the real brain, Scribe and ElevenLabs, 10 typed messages got text replies and 10 voice notes (my saved clips) got Siddhu voice notes back (MP3, 5 to 10 s, with waveform and text), every reply quoted the message it answered, and every message's marks went heard, working, answered in that order; 47 tests pass. The run caught two bugs, both fixed: a late send response could flip the mark back to "reached your Mac" (updates now always move the timestamp forward), and a voice reply wrote Hindi in English letters, which the voice reads badly (the voice instruction now says so, and 2 rechecked replies had none) | web, mac, voice | |
+| A4 | Photos, videos, PDFs and other files both ways | 10 photos (HEIC among them), 5 PDFs and 5 videos sent in the chat get at least 18 of 20 questions about them right, and a file the Mac sends back opens in the chat | 1.5 days | doing | web, mac | |
 | A5 | Push notification for every reply | With the app's page closed, a subscribed browser gets 20 of 20 reply notifications, and tapping one opens the chat at that reply | 0.5 day | todo | web, mac | |
 | A6 | Face ID login with a passkey instead of the pasted token | Without a passkey session every page API and the WebSocket answer 401; signing in with a passkey works (tested with a virtual authenticator) and the session survives a restart | 1 day | todo | web, mac | |
 | A7 | "Laptop is asleep" when the Mac doesn't answer | With the service unreachable, the app shows "laptop is asleep" within 3 s and the message stays in the box unsent | 0.25 day | todo | web, setup | |

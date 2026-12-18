@@ -182,9 +182,11 @@ async function loadOlder() {
   loadingOlder = false;
 }
 
+const STATUS_ORDER = { sent: 0, heard: 1, working: 2, done: 3, failed: 3 };
+
 function remember(message) {
   const known = stored.get(message.id);
-  if (known && known.updatedAt > message.updatedAt) return;
+  if (known && (known.updatedAt > message.updatedAt || (known.updatedAt === message.updatedAt && STATUS_ORDER[known.status] > STATUS_ORDER[message.status]))) return;
   stored.set(message.id, message);
   if (message.clientId) pending.delete(message.clientId);
 }
@@ -353,7 +355,8 @@ function render({ stick = false } = {}) {
       previous = null;
     }
     const gap = !previous || previous.author !== item.author || item.createdAt - previous.createdAt > GROUP_GAP;
-    const signature = `${item.status}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}|${item.file?.url ?? ""}`;
+    const quoted = item.replyTo ? stored.get(item.replyTo) : null;
+    const signature = `${item.status}|${item.updatedAt ?? ""}|${gap}|${item.body ?? ""}|${item.file?.url ?? ""}|${quoted ? `${quoted.id}:${quoted.body.length}` : ""}`;
     let element = elements.get(item.key);
     if (!element || element.dataset.signature !== signature) {
       const fresh = item.thinking ? thinkingElement() : messageElement(item);
@@ -382,11 +385,14 @@ function render({ stick = false } = {}) {
 function messageElement(item) {
   const li = document.createElement("li");
   li.className = `msg ${item.author}`;
+  li.dataset.key = item.key;
+  if (item.clientId) li.dataset.client = item.clientId;
   if (item.status === "failed" || item.status === "unsent") li.classList.add("failed");
   const bubble = document.createElement("div");
   bubble.className = "bubble";
   const voice = item.kind === "voice" && item.file;
   if (voice) bubble.classList.add("voice");
+  if (item.author === "bro" && item.replyTo) bubble.append(quoteElement(item.replyTo));
   const body = document.createElement("p");
   body.className = "body";
   if (voice) {
@@ -525,13 +531,46 @@ function dayElement(label) {
   return li;
 }
 
+const MARKS = {
+  sending: ["clock", "Sending"],
+  sent: ["sent", "Reached your Mac"],
+  heard: ["done", "Heard"],
+  working: ["done", "Working on it"],
+  done: ["done", "Answered"],
+  unsent: ["warning", "Not sent"],
+  failed: ["warning", "No answer"],
+};
+
 function mark(status) {
-  if (status === "sending") return icon("clock", "Sending");
-  if (status === "unsent" || status === "failed") return icon("warning", status === "unsent" ? "Not sent" : "No answer");
-  const done = status === "done";
-  const svg = icon(done ? "done" : "sent", done ? "Answered" : "Sent");
-  if (done) svg.classList.add("mark-done");
+  const [name, label] = MARKS[status] ?? MARKS.sent;
+  const svg = icon(name, label);
+  svg.classList.add(`mark-${status}`);
   return svg;
+}
+
+function quoteElement(replyTo) {
+  const quoted = stored.get(replyTo);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "quote";
+  const who = document.createElement("span");
+  who.className = "quote-who";
+  who.textContent = "You";
+  const what = document.createElement("span");
+  what.className = "quote-text";
+  if (!quoted) what.textContent = "An earlier message";
+  else if (quoted.kind === "voice") what.append(icon("mic"), `${duration(quoted.file?.duration ?? 0)}${quoted.body ? `  ${quoted.body}` : ""}`);
+  else what.textContent = quoted.body;
+  button.append(who, what);
+  button.addEventListener("click", () => {
+    const target = elements.get(`m${replyTo}`);
+    if (!target?.isConnected) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.remove("flash");
+    void target.offsetWidth;
+    target.classList.add("flash");
+  });
+  return button;
 }
 
 function linkify(text) {

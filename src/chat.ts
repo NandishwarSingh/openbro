@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { Think } from "./brain";
 import { cleanTranscript } from "./conversation";
 import type { Hear } from "./hearing";
-import { readWav, toAac } from "./media";
+import type { Speak } from "./conversation";
+import { audioShape, readWav, toAac } from "./media";
 import type { Message, Store } from "./store";
 
 const HISTORY_MESSAGES = 40;
@@ -12,8 +13,9 @@ const HISTORY_WINDOW = 24 * 3_600_000;
 const MAX_TEXT_LENGTH = 4000;
 const MAX_VOICE_SECONDS = 125;
 const NOTHING_HEARD = "Kuch sunai nahi diya bhai, phir se bhej.";
+const AUDIO_TYPES: Record<string, string> = { "audio/mpeg": "mp3", "audio/wav": "wav", "audio/mp4": "m4a" };
 
-export function createChat({ store, think, hear, files }: { store: Store; think: Think; hear: Hear; files: string }) {
+export function createChat({ store, think, hear, speak, files }: { store: Store; think: Think; hear: Hear; speak: Speak; files: string }) {
   const listeners = new Set<(message: Message) => void>();
   const queue: number[] = [];
   let working = false;
@@ -27,9 +29,9 @@ export function createChat({ store, think, hear, files }: { store: Store; think:
     const before = store.since(now.getTime() - HISTORY_WINDOW).filter((message) => message.id < mine.id);
     const shown = before.slice(-HISTORY_MESSAGES);
     const hidden = before.length > shown.length || (shown.length > 0 && store.page(1, shown[0].id).length > 0);
-    const earlier = shown.map((message) => `${message.author === "me" ? (message.kind === "voice" ? "Me (voice note)" : "Me") : "You"}: ${message.body}`).join("\n");
+    const earlier = shown.map((message) => `${message.author === "me" ? "Me" : "You"}${message.kind === "voice" ? " (voice note)" : ""}: ${message.body}`).join("\n");
     const time = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" });
-    return `It is ${time} in India.\n${earlier ? `\n${hidden ? "The latest part of this chat (older messages aren't shown to you):" : "Earlier in this chat:"}\n${earlier}\n` : ""}\n${mine.kind === "voice" ? "This came as a voice note, through speech recognition" : "This came as a typed chat message"}; reply as a chat message.\nMe now: ${mine.body}`;
+    return `It is ${time} in India.\n${earlier ? `\n${hidden ? "The latest part of this chat (older messages aren't shown to you):" : "Earlier in this chat:"}\n${earlier}\n` : ""}\n${mine.kind === "voice" ? "This came as a voice note, through speech recognition. Your reply goes back as a voice note, so it will be spoken: write every Hindi word in Devanagari, even if earlier messages used English letters, and English words in English letters." : "This came as a typed chat message; reply as a chat message."}\nMe now: ${mine.body}`;
   }
 
   async function work() {
@@ -38,21 +40,22 @@ export function createChat({ store, think, hear, files }: { store: Store; think:
     while (queue.length > 0) {
       const mine = store.message(queue.shift()!);
       if (!mine || mine.status === "done") continue;
-      emit(store.setStatus(mine.id, "working"));
       try {
         if (mine.kind === "voice" && !mine.body) {
           const heard = await listen(mine);
           if (!heard) {
+            emit(store.setStatus(mine.id, "heard"));
             emit(store.addMessage({ author: "bro", body: NOTHING_HEARD, replyTo: mine.id, status: "done", source: mine.source }));
             emit(store.setStatus(mine.id, "done"));
             continue;
           }
           Object.assign(mine, store.setBody(mine.id, heard));
-          emit(mine);
         }
+        emit(store.setStatus(mine.id, "heard"));
+        emit(store.setStatus(mine.id, "working"));
         const said = withoutEmoji(await think(prompt(mine)));
         if (!said) throw new Error("empty answer");
-        emit(store.addMessage({ author: "bro", body: said, replyTo: mine.id, status: "done", source: mine.source }));
+        emit(mine.kind === "voice" ? await voiceReply(mine, said) : store.addMessage({ author: "bro", body: said, replyTo: mine.id, status: "done", source: mine.source }));
         emit(store.setStatus(mine.id, "done"));
       } catch (error) {
         console.error("chat", error instanceof Error ? error.message : error);
@@ -71,6 +74,25 @@ export function createChat({ store, think, hear, files }: { store: Store; think:
     await rm(wav, { force: true });
     console.log(JSON.stringify({ at: new Date().toISOString(), voice: mine.id, seconds: file.duration, heard }));
     return heard;
+  }
+
+  async function voiceReply(mine: Message, said: string) {
+    const text = { author: "bro" as const, body: said, replyTo: mine.id, status: "done" as const, source: mine.source };
+    try {
+      const response = await speak(said);
+      if (!response.ok) throw new Error(`voice ${response.status}`);
+      const type = (response.headers.get("content-type") ?? "audio/mpeg").split(";")[0].trim();
+      const ext = AUDIO_TYPES[type];
+      if (!ext) throw new Error(`voice sent ${type}`);
+      const id = randomBytes(12).toString("base64url");
+      const path = join(files, `${id}.${ext}`);
+      await Bun.write(path, await response.arrayBuffer());
+      const shape = await audioShape(path);
+      return store.addMessage({ ...text, kind: "voice", file: { id, kind: "voice", type, stored: `${id}.${ext}`, size: Bun.file(path).size, duration: shape?.seconds ?? null, peaks: shape?.peaks ?? null } });
+    } catch (error) {
+      console.error("voice reply", error instanceof Error ? error.message : error);
+      return store.addMessage(text);
+    }
   }
 
   function enqueue(id: number) {

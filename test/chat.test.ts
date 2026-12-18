@@ -9,7 +9,7 @@ import { openStore, type Store } from "../src/store";
 const token = "t".repeat(64);
 const HOST = "openbro.example";
 
-function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", turnsPerMinute = 200 }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; turnsPerMinute?: number } = {}) {
+function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", speak = async () => new Response(wav(2), { headers: { "content-type": "audio/wav" } }), turnsPerMinute = 200 }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; speak?: (text: string) => Promise<Response>; turnsPerMinute?: number } = {}) {
   const prompts: string[] = [];
   const files = mkdtempSync(join(tmpdir(), "openbro-files-"));
   const app = createApp({
@@ -17,7 +17,7 @@ function setup({ store = openStore(":memory:"), think = async (prompt: string) =
     store,
     files,
     turnsPerMinute,
-    speak: async () => new Response("audio"),
+    speak,
     hear,
     think: async (prompt) => {
       prompts.push(prompt);
@@ -78,7 +78,7 @@ test("keeps every chat route behind the session", async () => {
   expect((await handle(request("/api/messages", { session }))).status).toBe(401);
 });
 
-test("answers a typed message and records sent, working, done", async () => {
+test("answers a typed message with text and records sent, heard, working, done", async () => {
   const { app, handle } = setup();
   const session = await signIn(handle);
   const seen: string[] = [];
@@ -88,7 +88,7 @@ test("answers a typed message and records sent, working, done", async () => {
   const { message } = await response.json();
   expect(message).toMatchObject({ author: "me", body: "kal ki classes?", status: "sent", source: "phone" });
   await settle(app);
-  expect(seen).toEqual(["me:sent", "me:working", "bro:done", "me:done"]);
+  expect(seen).toEqual(["me:sent", "me:heard", "me:working", "bro:done", "me:done"]);
   const { messages } = await (await handle(request("/api/messages", { session }))).json();
   expect(messages.map((m: { author: string; body: string; replyTo: number | null }) => [m.author, m.body, m.replyTo])).toEqual([
     ["me", "kal ki classes?", null],
@@ -202,10 +202,10 @@ test("streams message updates to the page as server-sent events", async () => {
   await settle(app);
   const reader = stream.body!.getReader();
   let received = "";
-  while ((received.match(/event: message/g) ?? []).length < 4) received += new TextDecoder().decode((await reader.read()).value);
+  while ((received.match(/event: message/g) ?? []).length < 5) received += new TextDecoder().decode((await reader.read()).value);
   controller.abort();
   const events = received.split("\n\n").filter((part) => part.startsWith("event: message")).map((part) => JSON.parse(part.split("data: ")[1]));
-  expect(events.map((m) => `${m.author}:${m.status}`)).toEqual(["me:sent", "me:working", "bro:done", "me:done"]);
+  expect(events.map((m) => `${m.author}:${m.status}`)).toEqual(["me:sent", "me:heard", "me:working", "bro:done", "me:done"]);
 });
 
 test("strips emojis from answers", () => {
@@ -272,10 +272,15 @@ test("a voice note is stored as AAC, heard, answered, and its WAV is dropped", a
   expect(message.file).toMatchObject({ kind: "voice", type: "audio/mp4", duration: 1.5, peaks: [10, 40, 90, 20], url: `/api/files/${message.file.id}` });
   await settle(app);
   expect(heardAudio).toEqual(["audio/wav"]);
-  expect(prompts[0]).toEndWith("This came as a voice note, through speech recognition; reply as a chat message.\nMe now: kal ki classes batao");
+  expect(prompts[0]).toEndWith("This came as a voice note, through speech recognition. Your reply goes back as a voice note, so it will be spoken: write every Hindi word in Devanagari, even if earlier messages used English letters, and English words in English letters.\nMe now: kal ki classes batao");
   const { messages } = await (await handle(request("/api/messages", { session }))).json();
-  expect(messages.map((m: { author: string; body: string; status: string }) => `${m.author}:${m.status}:${m.body}`)).toEqual(["me:done:kal ki classes batao", "bro:done:जवाब: kal ki classes batao"]);
-  expect(readdirSync(files)).toEqual([`${message.file.id}.m4a`]);
+  expect(messages.map((m: { author: string; kind: string; body: string; status: string }) => `${m.author}:${m.kind}:${m.status}:${m.body}`)).toEqual(["me:voice:done:kal ki classes batao", "bro:voice:done:जवाब: kal ki classes batao"]);
+  const reply = messages[1];
+  expect(reply.replyTo).toBe(message.id);
+  expect(reply.file).toMatchObject({ kind: "voice", type: "audio/wav", duration: 2 });
+  expect(reply.file.peaks).toHaveLength(40);
+  expect(readdirSync(files).sort()).toEqual([`${message.file.id}.m4a`, `${reply.file.id}.wav`].sort());
+  expect((await handle(request(reply.file.url, { session }))).headers.get("content-type")).toBe("audio/wav");
 
   const audio = await handle(request(message.file.url, { session }));
   expect(audio.status).toBe(200);
@@ -329,7 +334,7 @@ test("a voice note sent twice with the same client id is stored once", async () 
   await settle(app);
   const { messages } = await (await handle(request("/api/messages", { session }))).json();
   expect(messages.filter((m: { author: string }) => m.author === "me")).toHaveLength(1);
-  expect(readdirSync(files)).toHaveLength(1);
+  expect(readdirSync(files).filter((name) => name.endsWith(".m4a"))).toHaveLength(1);
 });
 
 test("when hearing fails the WAV is kept so asking again can hear it", async () => {
@@ -352,4 +357,38 @@ test("when hearing fails the WAV is kept so asking again can hear it", async () 
   const { messages } = await (await handle(request("/api/messages", { session }))).json();
   expect(messages.map((m: { body: string; status: string }) => `${m.body}:${m.status}`)).toEqual(["ab suna:done", "जवाब: ab suna:done"]);
   expect(existsSync(join(files, `${message.file.id}.wav`))).toBe(false);
+});
+
+test("a voice note goes heard, working, done, and a failed voice falls back to a text reply", async () => {
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  const { app, handle } = setup({ hear: async () => "suna kya", speak: async () => new Response("down", { status: 502 }) });
+  const session = await signIn(handle);
+  const seen: string[] = [];
+  app.chat.subscribe((message) => seen.push(`${message.author}:${message.kind}:${message.status}${message.body ? `:${message.body}` : ""}`));
+  await handle(voice(wav(1), { session }));
+  await settle(app);
+  quiet.mockRestore();
+  expect(seen).toEqual(["me:voice:sent", "me:voice:heard:suna kya", "me:voice:working:suna kya", "bro:text:done:जवाब: suna kya", "me:voice:done:suna kya"]);
+});
+
+test("typed messages get text replies even though voice is available", async () => {
+  let spoken = 0;
+  const { app, handle } = setup({ speak: async () => (spoken++, new Response(wav(1), { headers: { "content-type": "audio/wav" } })) });
+  const session = await signIn(handle);
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "likh ke bata" } }));
+  await settle(app);
+  const { messages } = await (await handle(request("/api/messages", { session }))).json();
+  expect(messages.map((m: { kind: string; file: unknown }) => `${m.kind}:${m.file === null}`)).toEqual(["text:true", "text:true"]);
+  expect(spoken).toBe(0);
+});
+
+test("every update to a message has a later updatedAt, so a late copy can't undo it", async () => {
+  const { app, handle } = setup();
+  const session = await signIn(handle);
+  const mine: { status: string; updatedAt: number }[] = [];
+  app.chat.subscribe((message) => message.author === "me" && mine.push({ status: message.status, updatedAt: message.updatedAt }));
+  await handle(request("/api/messages", { method: "POST", session, body: { clientId: clientId(), text: "jaldi bata" } }));
+  await settle(app);
+  expect(mine.map((m) => m.status)).toEqual(["sent", "heard", "working", "done"]);
+  for (let i = 1; i < mine.length; i++) expect(mine[i].updatedAt).toBeGreaterThan(mine[i - 1].updatedAt);
 });

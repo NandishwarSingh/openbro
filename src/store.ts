@@ -8,7 +8,7 @@ const SESSION_DAYS = 30;
 const DAY = 86_400_000;
 
 export type Author = "me" | "bro";
-export type Status = "sent" | "working" | "done" | "failed";
+export type Status = "sent" | "heard" | "working" | "done" | "failed";
 
 export type FileInfo = {
   id: string;
@@ -113,12 +113,12 @@ export function openStore(path: string) {
   const insert = db.query<{ id: number }, [string | null, Author, string, string, number | null, Status, string, number, number]>(
     "INSERT INTO messages (client_id, author, kind, body, reply_to, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
   );
-  const setStatus = db.query<{ id: number }, [Status, number, number]>("UPDATE messages SET status = ?, updated_at = ? WHERE id = ? RETURNING id");
-  const setBody = db.query<{ id: number }, [string, number, number]>("UPDATE messages SET body = ?, updated_at = ? WHERE id = ? RETURNING id");
+  const setStatus = db.query<{ id: number }, [Status, number, number]>("UPDATE messages SET status = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? RETURNING id");
+  const setBody = db.query<{ id: number }, [string, number, number]>("UPDATE messages SET body = ?, updated_at = MAX(?, updated_at + 1) WHERE id = ? RETURNING id");
   const latest = db.query<Row, [number]>(`SELECT * FROM (${SELECT} ORDER BY m.id DESC LIMIT ?) ORDER BY id`);
   const older = db.query<Row, [number, number]>(`SELECT * FROM (${SELECT} WHERE m.id < ? ORDER BY m.id DESC LIMIT ?) ORDER BY id`);
   const since = db.query<Row, [number]>(`${SELECT} WHERE m.created_at >= ? ORDER BY m.id`);
-  const unfinished = db.query<Row, []>(`${SELECT} WHERE m.author = 'me' AND m.status IN ('sent', 'working') ORDER BY m.id`);
+  const unfinished = db.query<Row, []>(`${SELECT} WHERE m.author = 'me' AND m.status IN ('sent', 'heard', 'working') ORDER BY m.id`);
   const insertFile = db.query("INSERT INTO files (id, message_id, kind, type, name, stored, size, duration, peaks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const fileById = db.query<FileRow, [string]>("SELECT * FROM files WHERE id = ?");
   const reload = (row: { id: number } | null) => (row ? toMessage(byId.get(row.id)!) : null);

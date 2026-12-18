@@ -34,7 +34,7 @@ PAGES["/"] = "index.html";
 export function createApp({ token, speak, hear, think, store, files, turnsPerMinute, recordings }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; turnsPerMinute: number; recordings?: string }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
-  const chat = createChat({ store, think, hear, files });
+  const chat = createChat({ store, think, hear, speak, files });
   let windowStart = 0;
   let turnsInWindow = 0;
 

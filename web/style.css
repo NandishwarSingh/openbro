@@ -256,8 +256,61 @@ header {
   height: 15px;
 }
 
-.mark-done {
+.mark-done,
+.mark-working {
   color: var(--accent);
+}
+
+.mark-working {
+  animation: breathe 0.8s ease-in-out infinite alternate;
+}
+
+.mark-unsent,
+.mark-failed {
+  color: var(--danger);
+}
+
+.quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  margin: 1px 0 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.quote-who {
+  color: #8aa3b5;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.quote-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.quote-text .icon {
+  width: 14px;
+  height: 14px;
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+
+.msg.flash .bubble {
+  animation: flash 900ms ease-out;
 }
 
 .failed .bubble {
@@ -566,6 +619,7 @@ header {
 
 #send:focus-visible,
 #record:focus-visible,
+.quote:focus-visible,
 .play:focus-visible,
 #jump:focus-visible,
 .retry:focus-visible {
@@ -623,6 +677,12 @@ header {
   }
 }
 
+@keyframes flash {
+  from {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+}
+
 @keyframes pulse {
   to {
     opacity: 0.35;
@@ -645,6 +705,8 @@ header {
   .msg.arrive,
   .thinking .bar,
   .listening,
+  .mark-working,
+  .msg.flash .bubble,
   #recording[data-state="live"] #rec-dot {
     animation: none;
   }
@@ -657,6 +719,10 @@ header {
 
   #record:hover {
     background: #1d1d1d;
+  }
+
+  .quote:hover {
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .play:hover {
