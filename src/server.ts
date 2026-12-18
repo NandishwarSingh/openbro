@@ -4,6 +4,7 @@ import { createApp } from "./app";
 import { createECDH } from "node:crypto";
 import { createBrain } from "./brain";
 import { createScribe, createWhisper, withBackup } from "./hearing";
+import { readOrigins } from "./passkeys";
 import { openStore } from "./store";
 import { createVoice } from "./voice";
 
@@ -41,6 +42,7 @@ const app = createApp({
   think: brain.think,
   store,
   files,
+  origins: readOrigins(process.env.OPENBRO_ORIGINS ?? "https://openbro.nandishwarsingh.com,http://localhost:7700"),
   vapid,
   turnsPerMinute: 60,
   recordings,

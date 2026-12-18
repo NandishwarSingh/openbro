@@ -5,6 +5,7 @@ import type { Think } from "./brain";
 import { INLINE_TYPES } from "./attachments";
 import { createChat, readCaption, readChatText, readPeaks } from "./chat";
 import { createConversation, type Speak } from "./conversation";
+import { createCeremonies, type Origin } from "./passkeys";
 import { readSubscription, sendPush, type Vapid } from "./push";
 import type { Hear } from "./hearing";
 import type { Message, Store } from "./store";
@@ -17,6 +18,7 @@ const PING_EVERY = 15_000;
 const VISIBLE_FOR = 35_000;
 const SESSION_COOKIE = "openbro_session";
 const CLIENT_ID = /^[\w-]{8,64}$/;
+const USER_ID = Buffer.from("openbro-owner").toString("base64url");
 const FILE_ID = /^[\w-]{16}$/;
 const MAX_VOICE_BYTES = 7 * 1024 * 1024;
 export const MAX_FILE_BYTES = 150 * 1024 * 1024;
@@ -35,10 +37,11 @@ const PAGES: Record<string, string> = Object.fromEntries(
 );
 PAGES["/"] = "index.html";
 
-export function createApp({ token, speak, hear, think, store, files, turnsPerMinute, recordings, vapid, pushFetch }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch }) {
+export function createApp({ token, speak, hear, think, store, files, origins, turnsPerMinute, recordings, vapid, pushFetch }: { token: string; speak: Speak; hear: Hear; think: Think; store: Store; files: string; origins: Origin[]; turnsPerMinute: number; recordings?: string; vapid?: Vapid; pushFetch?: typeof fetch }) {
   const expected = new TextEncoder().encode(token);
   const conversation = createConversation({ speak, think });
   const chat = createChat({ store, think, hear, speak, files });
+  const ceremonies = createCeremonies({ origins });
   let windowStart = 0;
   let turnsInWindow = 0;
   let visibleAt = 0;
@@ -95,14 +98,49 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
     return audio;
   }
 
-  async function signIn(request: Request) {
-    if (!sameOrigin(request)) return text("Forbidden", 403);
-    if (!withinLimit()) return text("Too many requests", 429);
-    if (!isJson(request)) return text("Send JSON with a token field", 415);
-    const body = await request.json().catch(() => null);
-    if (!checkToken(body?.token)) return text("Unauthorized", 401);
+  function startSession(request: Request, body: unknown, status = 200) {
     const { secret, maxAge } = store.newSession();
-    return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(request, secret, maxAge) } });
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", "set-cookie": sessionCookie(request, secret, maxAge) } });
+  }
+
+  function pairingCode(request: Request) {
+    const authorization = request.headers.get("authorization") ?? "";
+    if (!authorization.startsWith("Bearer ") || !checkToken(authorization.slice(7))) return text("Unauthorized", 401);
+    return json({ code: store.newPairingCode(), minutes: 10 });
+  }
+
+  async function passkeys(request: Request, step: string) {
+    if (request.method !== "POST") return text("Method not allowed", 405);
+    if (!sameOrigin(request)) return text("Forbidden", 403);
+    if (!withinLimit()) return text("Too many tries, wait a minute", 429);
+    const body = isJson(request) ? await request.json().catch(() => null) : null;
+    const host = request.headers.get("host") ?? "";
+    try {
+      if (step === "register/options") {
+        const allowed = signedIn(request) || (typeof body?.code === "string" && /^\d{8}$/.test(body.code) && store.usePairingCode(body.code));
+        if (!allowed) return text("That code didn't work. Run bin/pair on the Mac for a new one", 401);
+        const options = ceremonies.registerOptions(host, USER_ID);
+        return options ? json(options) : text("This address can't use passkeys", 400);
+      }
+      if (step === "register") {
+        const passkey = ceremonies.register(body?.response);
+        store.addPasskey({ ...passkey, name: typeof body?.name === "string" ? body.name.slice(0, 60) : "" });
+        return startSession(request, { ok: true }, 201);
+      }
+      if (step === "login/options") {
+        const options = ceremonies.loginOptions(host);
+        return options ? json(options) : text("This address can't use passkeys", 400);
+      }
+      if (step === "login") {
+        const { id, signCount } = ceremonies.login(body?.response, (id) => store.passkey(id));
+        store.usedPasskey(id, signCount);
+        return startSession(request, { ok: true });
+      }
+    } catch (error) {
+      console.error("passkey", step, error instanceof Error ? error.message : error);
+      return text("Face ID didn't check out, try again", 401);
+    }
+    return text("Not found", 404);
   }
 
   function signOut(request: Request) {
@@ -261,9 +299,10 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
   function api(request: Request, pathname: string) {
     const { method } = request;
     if (pathname === "/api/send") return method === "POST" ? sendFromMac(request) : text("Method not allowed", 405);
+    if (pathname === "/api/pair") return method === "POST" ? pairingCode(request) : text("Method not allowed", 405);
+    if (pathname.startsWith("/api/passkeys/")) return passkeys(request, pathname.slice("/api/passkeys/".length));
     if (pathname === "/api/session") {
-      if (method === "GET") return json({ signedIn: signedIn(request) });
-      if (method === "POST") return signIn(request);
+      if (method === "GET") return json({ signedIn: signedIn(request), passkeys: store.passkeyCount() > 0 });
       if (method === "DELETE") return signOut(request);
       return text("Method not allowed", 405);
     }
@@ -299,6 +338,7 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
     if (pathname.startsWith("/api/")) return api(request, pathname);
     if (pathname === "/talk") {
       if (!sameOrigin(request)) return text("Forbidden", 403);
+      if (!signedIn(request)) return text("Unauthorized", 401);
       if (server?.upgrade(request, { data: newTalk() })) return undefined;
       return text("Expected a WebSocket", 426);
     }
@@ -308,7 +348,7 @@ export function createApp({ token, speak, hear, think, store, files, turnsPerMin
   }
 
   chat.resume();
-  const websocket = createTalk({ checkToken, withinLimit, hear, conversation, recordings });
+  const websocket = createTalk({ withinLimit, hear, conversation, recordings });
   return { fetch, websocket, chat };
 }
 

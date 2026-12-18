@@ -198,6 +198,28 @@ export function openStore(path: string) {
       db.query("DELETE FROM push_subscriptions WHERE failures >= 10").run();
     },
 
+    addPasskey(passkey: { id: string; publicKey: string; signCount: number; name: string }) {
+      db.query("INSERT INTO passkeys (id, public_key, sign_count, name, created_at) VALUES (?, ?, ?, ?, ?)").run(passkey.id, passkey.publicKey, passkey.signCount, passkey.name, Date.now());
+    },
+    passkey: (id: string) => db.query<{ id: string; publicKey: string; signCount: number }, [string]>("SELECT id, public_key AS publicKey, sign_count AS signCount FROM passkeys WHERE id = ?").get(id),
+    usedPasskey: (id: string, signCount: number) => void db.query("UPDATE passkeys SET sign_count = ?, used_at = ? WHERE id = ?").run(signCount, Date.now(), id),
+    passkeyCount: () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM passkeys").get()!.n,
+
+    newPairingCode() {
+      const code = String(randomBytes(4).readUInt32BE(0) % 100_000_000).padStart(8, "0");
+      db.query("DELETE FROM pairing_codes").run();
+      db.query("INSERT INTO pairing_codes (hash, expires_at) VALUES (?, ?)").run(hash(code), Date.now() + 10 * 60_000);
+      return code;
+    },
+    usePairingCode(code: string) {
+      const now = Date.now();
+      db.query("DELETE FROM pairing_codes WHERE expires_at <= ? OR attempts >= 5").run(now);
+      const used = db.query<{ hash: string }, [string]>("DELETE FROM pairing_codes WHERE hash = ? RETURNING hash").get(hash(code));
+      if (used) return true;
+      db.query("UPDATE pairing_codes SET attempts = attempts + 1").run();
+      return false;
+    },
+
     newSession() {
       const secret = randomBytes(32).toString("base64url");
       const now = Date.now();

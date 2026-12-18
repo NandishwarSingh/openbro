@@ -925,27 +925,16 @@ header {
 #signin {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   max-width: 360px;
   margin: 0 auto;
-  padding: calc(env(safe-area-inset-top) + 24vh) 20px 20px;
+  padding: calc(env(safe-area-inset-top) + 22vh) 20px 20px;
 }
 
 #signin h1 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   font-size: 26px;
   font-weight: 700;
-}
-
-#signin label {
-  color: var(--muted);
-}
-
-#signin input {
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--raised);
 }
 
 #signin button {
@@ -956,6 +945,40 @@ header {
   color: var(--accent-ink);
   font-weight: 600;
   cursor: pointer;
+}
+
+#pair {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line-soft);
+}
+
+#pair label {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+#pair code {
+  color: var(--text);
+  font-size: 14px;
+}
+
+#pair input {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+}
+
+#passkey:not([hidden]) + #pair button {
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--line);
 }
 
 #signin-error {

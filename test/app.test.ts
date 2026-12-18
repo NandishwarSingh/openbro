@@ -14,6 +14,7 @@ function setup(turnsPerMinute = 30, brain: (prompt: string) => Promise<string> =
     token,
     store: openStore(":memory:"),
     files: tmpdir(),
+    origins: [],
     turnsPerMinute,
     speak: async (text) => {
       spoken.push(text);

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+url="${OPENBRO_URL:-http://$(tailscale ip -4):7700}"
+token="${OPENBRO_TOKEN:-$(security find-generic-password -s openbro/token -w)}"
+code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" | curl -sS --fail-with-body -K - -X POST "$url/api/pair" | sed -E 's/.*"code":"([0-9]+)".*/\1/')"
+echo "Pairing code: $code (works once, for 10 minutes)"

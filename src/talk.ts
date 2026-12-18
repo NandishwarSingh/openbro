@@ -26,13 +26,11 @@ export function newTalk(): TalkData {
 }
 
 export function createTalk({
-  checkToken,
   withinLimit,
   hear,
   conversation,
   recordings,
 }: {
-  checkToken: (given: unknown) => boolean;
   withinLimit: () => boolean;
   hear: Hear;
   conversation: ReturnType<typeof createConversation>;
@@ -108,7 +106,7 @@ export function createTalk({
     const message = parse(raw);
     if (!message) return;
     if (!talk.authed) {
-      if (message.type !== "hello" || !withinLimit() || !checkToken(message.token)) return ws.close(4001, "Unauthorized");
+      if (message.type !== "hello" || !withinLimit()) return ws.close(4001, "Unauthorized");
       talk.authed = true;
       talk.rate = AUDIO_RATES.includes(message.audioRate as number) ? (message.audioRate as number) : 16_000;
       clearTimeout(talk.helloTimer);

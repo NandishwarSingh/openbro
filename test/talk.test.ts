@@ -8,6 +8,7 @@ import { splitReply } from "../web/audio.js";
 
 const token = "a".repeat(64);
 const servers: { stop: (force?: boolean) => void }[] = [];
+let cookie = "";
 
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
@@ -21,10 +22,12 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, thinkDelay =
   const ratesHeard: number[] = [];
   const thoughts: string[] = [];
   const stopped: string[] = [];
+  const store = openStore(":memory:");
   const app = createApp({
     token,
-    store: openStore(":memory:"),
+    store,
     files: tmpdir(),
+    origins: [],
     turnsPerMinute: 60,
     recordings,
     speak: async (text) => {
@@ -49,11 +52,12 @@ function setup({ heard = ["kal ka timetable batao"], hearDelay = 0, thinkDelay =
   });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket: app.websocket });
   servers.push(server);
+  cookie = `openbro_session=${store.newSession().secret}`;
   return { url: `ws://127.0.0.1:${server.port}/talk`, origin: `http://127.0.0.1:${server.port}`, spoken, recordingsHeard, ratesHeard, thoughts, stopped };
 }
 
-async function connect(url: string, origin: string, hello: unknown = { type: "hello", token }) {
-  const ws = new WebSocket(url, { headers: { origin } } as unknown as string[]);
+async function connect(url: string, origin: string, hello: unknown = { type: "hello" }) {
+  const ws = new WebSocket(url, { headers: { origin, cookie } } as unknown as string[]);
   ws.binaryType = "arraybuffer";
   const inbox: (Message | { type: "reply"; header: Message; audio: string })[] = [];
   let closed: number | null = null;
@@ -121,18 +125,17 @@ test("says when nothing was heard, and still logs the turn once played", async (
   expect(spoken).toEqual([]);
 });
 
-test("closes on a wrong token or a missing hello, and refuses other sites", async () => {
+test("needs a session to open, a hello to start, and refuses other sites", async () => {
   const { url, origin, recordingsHeard } = setup();
-  const wrong = await connect(url, origin, { type: "hello", token: "b".repeat(64) });
-  await wrong.next();
-  expect(wrong.closedWith()).toBe(4001);
+  const upgrade = { upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" };
+  expect((await fetch(`${origin}/talk`, { headers: { origin, ...upgrade } })).status).toBe(401);
+  expect((await fetch(`${origin}/talk`, { headers: { origin, cookie: "openbro_session=made-up", ...upgrade } })).status).toBe(401);
   const sneaky = await connect(url, origin, { type: "start", turn: 1 });
   await sneaky.next();
   expect(sneaky.closedWith()).toBe(4001);
-  const page = new URL(origin);
-  const refused = await fetch(`${origin}/talk`, { headers: { origin: "https://evil.example", upgrade: "websocket", connection: "Upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } });
+  const refused = await fetch(`${origin}/talk`, { headers: { origin: "https://evil.example", cookie, ...upgrade } });
   expect(refused.status).toBe(403);
-  expect((await fetch(`${origin}/talk`, { headers: { origin: page.origin } })).status).toBe(426);
+  expect((await fetch(`${origin}/talk`, { headers: { origin, cookie } })).status).toBe(426);
   expect(recordingsHeard).toEqual([]);
 });
 
@@ -161,7 +164,7 @@ test("builds the WAV at the rate the phone said it sends, and refuses odd rates"
   const log = spyOn(console, "log").mockImplementation(() => {});
   const { url, origin, ratesHeard } = setup({ heard: ["one", "two"] });
   for (const audioRate of [24_000, 22_050]) {
-    const phone = await connect(url, origin, { type: "hello", token, audioRate });
+    const phone = await connect(url, origin, { type: "hello", audioRate });
     await phone.next();
     phone.send({ type: "start", turn: 1 });
     phone.ws.send(speech(1));

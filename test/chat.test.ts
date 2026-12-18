@@ -9,15 +9,18 @@ import { makeVapidKeys } from "../src/push";
 import { createECDH } from "node:crypto";
 
 const token = "t".repeat(64);
+let current: Store;
 const HOST = "openbro.example";
 
 function setup({ store = openStore(":memory:"), think = async (prompt: string) => `जवाब: ${prompt.split("Me now: ").pop()}`, hear = async () => "", speak = async () => new Response(wav(2), { headers: { "content-type": "audio/wav" } }), turnsPerMinute = 200, push }: { store?: Store; think?: (prompt: string) => Promise<string>; hear?: (audio: Blob) => Promise<string>; speak?: (text: string) => Promise<Response>; turnsPerMinute?: number; push?: typeof fetch } = {}) {
   const prompts: string[] = [];
   const files = mkdtempSync(join(tmpdir(), "openbro-files-"));
+  current = store;
   const app = createApp({
     token,
     store,
     files,
+    origins: [{ origin: `https://${HOST}`, rpId: HOST }],
     turnsPerMinute,
     speak,
     hear,
@@ -39,10 +42,8 @@ function request(path: string, { method = "GET", body, session, origin = `https:
   return new Request(`http://${HOST}${path}`, { method, headers: all, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
-async function signIn(handle: (request: Request) => Promise<Response>) {
-  const response = await handle(request("/api/session", { method: "POST", body: { token } }));
-  expect(response.status).toBe(204);
-  return response.headers.get("set-cookie")!.match(/openbro_session=([^;]+)/)![1];
+async function signIn(_handle: (request: Request) => Promise<Response>) {
+  return current.newSession().secret;
 }
 
 async function settle(app: ReturnType<typeof setup>["app"]) {
@@ -51,21 +52,6 @@ async function settle(app: ReturnType<typeof setup>["app"]) {
 
 const clientId = () => crypto.randomUUID();
 
-test("signs in with the token into an HttpOnly, SameSite=Strict session cookie", async () => {
-  const { handle } = setup();
-  expect((await handle(request("/api/session", { method: "POST", body: { token: "wrong" } }))).status).toBe(401);
-  expect((await handle(request("/api/session", { method: "POST", body: { token }, origin: null }))).status).toBe(403);
-  expect((await handle(request("/api/session", { method: "POST", body: { token }, origin: "https://evil.example" }))).status).toBe(403);
-  const plain = await handle(request("/api/session", { method: "POST", body: { token } }));
-  const cookie = plain.headers.get("set-cookie")!;
-  expect(cookie).toContain("HttpOnly");
-  expect(cookie).toContain("SameSite=Strict");
-  expect(cookie).toContain("Path=/");
-  expect(cookie).not.toContain("Secure");
-  const proxied = await handle(request("/api/session", { method: "POST", body: { token }, headers: { "x-forwarded-proto": "https" } }));
-  expect(proxied.headers.get("set-cookie")).toContain("; Secure");
-});
-
 test("keeps every chat route behind the session", async () => {
   const { handle } = setup();
   expect((await handle(request("/api/messages"))).status).toBe(401);
@@ -73,9 +59,9 @@ test("keeps every chat route behind the session", async () => {
   expect((await handle(request("/api/messages", { method: "POST", body: { clientId: clientId(), text: "hi" } }))).status).toBe(401);
   expect((await handle(request("/api/events"))).status).toBe(401);
   expect((await handle(request("/api/messages/1/retry", { method: "POST" }))).status).toBe(401);
-  expect(await (await handle(request("/api/session"))).json()).toEqual({ signedIn: false });
+  expect(await (await handle(request("/api/session"))).json()).toEqual({ signedIn: false, passkeys: false });
   const session = await signIn(handle);
-  expect(await (await handle(request("/api/session", { session }))).json()).toEqual({ signedIn: true });
+  expect(await (await handle(request("/api/session", { session }))).json()).toEqual({ signedIn: true, passkeys: false });
   expect((await handle(request("/api/messages", { session }))).status).toBe(200);
   expect((await handle(request("/api/session", { method: "DELETE", session }))).status).toBe(204);
   expect((await handle(request("/api/messages", { session }))).status).toBe(401);

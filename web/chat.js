@@ -14,7 +14,9 @@ const EMOJI = /(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}])(?:[\u{FE0F}\u
 
 const $ = (id) => document.getElementById(id);
 const signin = $("signin");
-const tokenInput = $("token");
+const passkeyButton = $("passkey");
+const pairForm = $("pair");
+const codeInput = $("code");
 const signinError = $("signin-error");
 const app = $("app");
 const log = $("log");
@@ -75,15 +77,52 @@ jump.append(icon("down"));
 fitToViewport();
 start();
 
-signin.addEventListener("submit", async (event) => {
+const biometric = /iPhone|iPad|iPod/.test(navigator.userAgent) ? "Face ID" : /Macintosh/.test(navigator.userAgent) ? "Touch ID" : "your passkey";
+passkeyButton.textContent = `Sign in with ${biometric}`;
+pairForm.querySelector("button").textContent = `Set up ${biometric}`;
+passkeyButton.addEventListener("click", () => passkeyCeremony("login"));
+pairForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  signinError.textContent = "";
-  const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: tokenInput.value.trim() }) }).catch(() => null);
-  if (!response) return (signinError.textContent = "Can't reach the Mac right now");
-  if (!response.ok) return (signinError.textContent = response.status === 429 ? "Too many tries, wait a minute" : "That token didn't work");
-  tokenInput.value = "";
-  start();
+  passkeyCeremony("register", codeInput.value.replace(/\D/g, ""));
 });
+
+async function passkeyCeremony(kind, code) {
+  signinError.textContent = "";
+  if (!window.PublicKeyCredential) return (signinError.textContent = "This browser can't use passkeys");
+  try {
+    const optionsResponse = await postJson(`/api/passkeys/${kind}/options`, kind === "register" ? { code } : {});
+    if (!optionsResponse.ok) return (signinError.textContent = optionsResponse.status === 429 ? "Too many tries, wait a minute" : await optionsResponse.text());
+    const options = await optionsResponse.json();
+    let body;
+    if (kind === "register") {
+      const credential = await navigator.credentials.create({ publicKey: { ...options, challenge: fromB64(options.challenge), user: { ...options.user, id: fromB64(options.user.id) } } });
+      body = { name: biometric === "Face ID" ? "iPhone" : biometric === "Touch ID" ? "Mac" : "Browser", response: { id: credential.id, rawId: toB64(credential.rawId), type: credential.type, response: { clientDataJSON: toB64(credential.response.clientDataJSON), attestationObject: toB64(credential.response.attestationObject) } } };
+    } else {
+      const credential = await navigator.credentials.get({ publicKey: { challenge: fromB64(options.challenge), rpId: options.rpId, userVerification: options.userVerification, timeout: options.timeout } });
+      body = { response: { id: credential.id, rawId: toB64(credential.rawId), type: credential.type, response: { clientDataJSON: toB64(credential.response.clientDataJSON), authenticatorData: toB64(credential.response.authenticatorData), signature: toB64(credential.response.signature), userHandle: credential.response.userHandle ? toB64(credential.response.userHandle) : null } } };
+    }
+    const done = await postJson(`/api/passkeys/${kind}`, body);
+    if (!done.ok) return (signinError.textContent = await done.text());
+    codeInput.value = "";
+    start();
+  } catch (error) {
+    signinError.textContent = error?.name === "NotAllowedError" ? `${biometric} was cancelled` : "Something went wrong, try again";
+  }
+}
+
+function postJson(path, body) {
+  return fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+function toB64(buffer) {
+  let text = "";
+  for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte);
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromB64(value) {
+  return keyBytes(value);
+}
 
 composer.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -161,7 +200,7 @@ document.addEventListener("visibilitychange", () => {
 
 async function start() {
   const session = await fetch("/api/session").then((r) => r.json()).catch(() => null);
-  if (session && !session.signedIn) return showSignin();
+  if (session && !session.signedIn) return showSignin(session.passkeys);
   const response = await fetch(`/api/messages?limit=${PAGE}`).catch(() => null);
   if (response?.status === 401) return showSignin();
   signin.hidden = true;
@@ -258,11 +297,12 @@ async function openAt(id) {
   element.classList.add("flash");
 }
 
-function showSignin() {
+function showSignin(hasPasskeys = true) {
   events?.close();
   app.hidden = true;
   signin.hidden = false;
-  tokenInput.focus();
+  passkeyButton.hidden = !hasPasskeys;
+  if (!hasPasskeys) codeInput.focus();
 }
 
 function connect() {
